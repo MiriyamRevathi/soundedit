@@ -1,0 +1,8 @@
+Django>=5.1,<6.0
+Flask>=3.1,<4.0
+numpy>=1.26
+scipy>=1.13
+soundfile>=0.12
+librosa>=0.10
+pydub>=0.25
+pytest>=8.3
