@@ -1,0 +1,6 @@
+{
+  "name": "SoundForge — Audio Production Studio",
+  "description": "Local-first browser digital audio workstation for multitrack recording, waveform editing, mixing, real-time effects, synthesis, MIDI, beat making, spectral analysis, mastering, and audio export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
