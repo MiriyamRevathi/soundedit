@@ -7,6 +7,8 @@ import type {
   EffectSlotId,
   EqBand,
   EqBandValidationResult,
+  MeterBallisticsConfig,
+  MeterBallisticsState,
   MixerBusKind,
   MixerBusNode,
   SendRouteConfig,
@@ -469,5 +471,63 @@ export function evaluateTrackVolumeAndPanAtTime(
     pan: Math.round(pan * 10000) / 10000,
     panLeftGain,
     panRightGain,
+  };
+}
+
+export const DEFAULT_METER_BALLISTICS: MeterBallisticsConfig = {
+  falloffDbPerSec: 24,
+  peakHoldSec: 1.5,
+  peakHoldDecayDbPerSec: 18,
+  rmsIntegrationMs: 300,
+};
+
+export function createInitialMeterBallistics(): MeterBallisticsState {
+  return {
+    levelLinear: 0,
+    rmsLinear: 0,
+    peakHoldLinear: 0,
+    peakHoldRemainingSec: 0,
+    clipped: false,
+  };
+}
+
+/**
+ * Advances mixer channel meter ballistics by dtSec with fast instantaneous peak rise,
+ * constant dB/s release decay, and timed peak-hold indicator decay.
+ */
+export function stepMeterBallistics(
+  prev: MeterBallisticsState,
+  samplePeakLinear: number,
+  sampleRmsLinear: number,
+  dtSec: number,
+  config: MeterBallisticsConfig = DEFAULT_METER_BALLISTICS
+): MeterBallisticsState {
+  const safeDt = Math.max(0, Number.isFinite(dtSec) ? dtSec : 0);
+  const peakIn = Math.max(0, Number.isFinite(samplePeakLinear) ? samplePeakLinear : 0);
+  const rmsIn = Math.max(0, Number.isFinite(sampleRmsLinear) ? sampleRmsLinear : 0);
+
+  const falloffLin = Math.pow(10, -(Math.max(1, config.falloffDbPerSec) * safeDt) / 20);
+  const nextLevel = peakIn >= prev.levelLinear ? peakIn : Math.max(peakIn, prev.levelLinear * falloffLin);
+
+  const tauSec = Math.max(0.01, config.rmsIntegrationMs / 1000);
+  const rmsAlpha = 1 - Math.exp(-safeDt / tauSec);
+  const nextRms = prev.rmsLinear + (rmsIn - prev.rmsLinear) * rmsAlpha;
+
+  let nextPeakHold = prev.peakHoldLinear;
+  let nextHoldRem = Math.max(0, prev.peakHoldRemainingSec - safeDt);
+  if (peakIn >= prev.peakHoldLinear) {
+    nextPeakHold = peakIn;
+    nextHoldRem = config.peakHoldSec;
+  } else if (nextHoldRem <= 0) {
+    const holdDecayLin = Math.pow(10, -(Math.max(1, config.peakHoldDecayDbPerSec) * safeDt) / 20);
+    nextPeakHold = Math.max(nextLevel, prev.peakHoldLinear * holdDecayLin);
+  }
+
+  return {
+    levelLinear: Math.round(nextLevel * 100000) / 100000,
+    rmsLinear: Math.round(nextRms * 100000) / 100000,
+    peakHoldLinear: Math.round(nextPeakHold * 100000) / 100000,
+    peakHoldRemainingSec: Math.round(nextHoldRem * 10000) / 10000,
+    clipped: prev.clipped || peakIn >= 1.0,
   };
 }
