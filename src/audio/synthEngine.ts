@@ -3,6 +3,7 @@ import type {
   MidiNote,
   MidiNoteValidationResult,
   MidiPitchBendEvent,
+  SmfParseResult,
   SynthSettings,
 } from '../types/daw';
 
@@ -244,4 +245,187 @@ export function normalizeMidiSequence(notes: MidiNote[]): MidiNote[] {
     out.push(n);
   }
   return out;
+}
+
+function writeVlq(val: number): number[] {
+  let v = Math.max(0, Math.floor(val));
+  const bytes = [v & 0x7f];
+  while ((v >>= 7) > 0) {
+    bytes.unshift((v & 0x7f) | 0x80);
+  }
+  return bytes;
+}
+
+function readVlq(bytes: Uint8Array, offset: number): { value: number; nextOffset: number } {
+  let value = 0;
+  let pos = offset;
+  while (pos < bytes.length) {
+    const b = bytes[pos++];
+    value = (value << 7) | (b & 0x7f);
+    if ((b & 0x80) === 0) break;
+  }
+  return { value, nextOffset: pos };
+}
+
+/**
+ * Encodes MidiNote[] and tempo into a binary Standard MIDI File (SMF Format 0).
+ */
+export function exportMidiNotesToSmfBytes(
+  notes: MidiNote[],
+  bpm: number = 120,
+  ppqn: number = 480
+): Uint8Array {
+  const safePpqn = Math.max(24, Math.min(960, Math.round(ppqn)));
+  const safeBpm = Math.max(20, Math.min(300, Number.isFinite(bpm) ? bpm : 120));
+  const usPerBeat = Math.round(60_000_000 / safeBpm);
+
+  interface RawEvent {
+    tick: number;
+    order: number;
+    data: number[];
+  }
+  const events: RawEvent[] = [
+    {
+      tick: 0,
+      order: 0,
+      data: [0xff, 0x51, 0x03, (usPerBeat >> 16) & 0xff, (usPerBeat >> 8) & 0xff, usPerBeat & 0xff],
+    },
+  ];
+
+  for (const rawNote of normalizeMidiSequence(notes)) {
+    const startTick = Math.round(rawNote.startBeat * safePpqn);
+    const durTicks = Math.max(1, Math.round(rawNote.durationBeats * safePpqn));
+    const velByte = Math.max(1, Math.min(127, Math.round(rawNote.velocity * 127)));
+    events.push({ tick: startTick, order: 2, data: [0x90, rawNote.pitch, velByte] });
+    events.push({ tick: startTick + durTicks, order: 1, data: [0x80, rawNote.pitch, 0x40] });
+  }
+
+  events.sort((a, b) => a.tick - b.tick || a.order - b.order);
+
+  const trackBytes: number[] = [];
+  let prevTick = 0;
+  for (const ev of events) {
+    const delta = Math.max(0, ev.tick - prevTick);
+    prevTick = ev.tick;
+    trackBytes.push(...writeVlq(delta), ...ev.data);
+  }
+  // End-of-Track Meta Event
+  trackBytes.push(0x00, 0xff, 0x2f, 0x00);
+
+  const out = new Uint8Array(14 + 8 + trackBytes.length);
+  const view = new DataView(out.buffer);
+  // MThd header (14 bytes)
+  out.set([0x4d, 0x54, 0x68, 0x64], 0);
+  view.setUint32(4, 6);
+  view.setUint16(8, 0); // Format 0
+  view.setUint16(10, 1); // 1 track
+  view.setUint16(12, safePpqn);
+  // MTrk header (8 bytes)
+  out.set([0x4d, 0x54, 0x72, 0x6b], 14);
+  view.setUint32(18, trackBytes.length);
+  out.set(trackBytes, 22);
+  return out;
+}
+
+/**
+ * Decodes a binary Standard MIDI File (SMF Format 0 or 1) into MidiNote[] events and BPM.
+ */
+export function parseSmfBytesToMidiNotes(bytes: Uint8Array): SmfParseResult {
+  if (bytes.length < 22) {
+    throw new Error('Invalid SMF payload: too short.');
+  }
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== 'MThd') {
+    throw new Error(`Invalid SMF header magic: expected MThd, got ${magic}.`);
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLen = view.getUint32(4);
+  const format = view.getUint16(8);
+  const numTracks = view.getUint16(10);
+  const ppqn = view.getUint16(12) || 480;
+
+  let offset = 8 + headerLen;
+  let bpm = 120;
+  const notes: MidiNote[] = [];
+  let noteSeq = 0;
+
+  for (let trk = 0; trk < numTracks && offset + 8 <= bytes.length; trk++) {
+    const trkMagic = String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3]
+    );
+    const trkLen = view.getUint32(offset + 4);
+    offset += 8;
+    const trkEnd = Math.min(bytes.length, offset + trkLen);
+    if (trkMagic !== 'MTrk') {
+      offset = trkEnd;
+      continue;
+    }
+
+    let absTick = 0;
+    let runningStatus = 0;
+    const active = new Map<number, { startTick: number; velocity: number }[]>();
+
+    while (offset < trkEnd) {
+      const vlq = readVlq(bytes, offset);
+      absTick += vlq.value;
+      offset = vlq.nextOffset;
+      if (offset >= trkEnd) break;
+
+      let status = bytes[offset];
+      if (status < 0x80) {
+        status = runningStatus;
+      } else {
+        offset++;
+        if (status < 0xf0) runningStatus = status;
+      }
+
+      if (status === 0xff) {
+        const metaType = bytes[offset++];
+        const lenInfo = readVlq(bytes, offset);
+        offset = lenInfo.nextOffset;
+        if (metaType === 0x51 && lenInfo.value === 3 && offset + 3 <= trkEnd) {
+          const usPerBeat = (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2];
+          if (usPerBeat > 0) bpm = Math.round((60_000_000 / usPerBeat) * 100) / 100;
+        }
+        offset += lenInfo.value;
+        if (metaType === 0x2f) break;
+      } else if (status === 0xf0 || status === 0xf7) {
+        const lenInfo = readVlq(bytes, offset);
+        offset = lenInfo.nextOffset + lenInfo.value;
+      } else {
+        const cmd = status & 0xf0;
+        const d1 = bytes[offset++];
+        const d2 = cmd === 0xc0 || cmd === 0xd0 ? 0 : bytes[offset++];
+        if (cmd === 0x90 && d2 > 0) {
+          const list = active.get(d1) ?? [];
+          list.push({ startTick: absTick, velocity: Math.round((d2 / 127) * 1000) / 1000 });
+          active.set(d1, list);
+        } else if (cmd === 0x80 || (cmd === 0x90 && d2 === 0)) {
+          const list = active.get(d1);
+          const started = list?.shift();
+          if (started) {
+            const durTicks = Math.max(1, absTick - started.startTick);
+            notes.push({
+              id: `smf-n-${++noteSeq}`,
+              pitch: d1,
+              startBeat: started.startTick / ppqn,
+              durationBeats: durTicks / ppqn,
+              velocity: started.velocity,
+            });
+          }
+        }
+      }
+    }
+    offset = trkEnd;
+  }
+
+  return {
+    format,
+    ppqn,
+    bpm,
+    notes: normalizeMidiSequence(notes),
+  };
 }

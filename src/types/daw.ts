@@ -1080,3 +1080,10 @@ export interface MidiNoteValidationResult {
   warnings: string[];
 }
 
+export interface SmfParseResult {
+  format: number;
+  ppqn: number;
+  bpm: number;
+  notes: MidiNote[];
+}
+
