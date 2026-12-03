@@ -774,3 +774,44 @@ export interface InputCalibrationReport {
   alertMessage: string | null;
 }
 
+// Phase 5: Waveform Editing & DSP Domain Types
+export type DspOperationId =
+  | 'gain'
+  | 'normalize'
+  | 'fade-in'
+  | 'fade-out'
+  | 'crossfade'
+  | 'de-click'
+  | 'noise-gate'
+  | 'mid-side'
+  | 'spectral-gain'
+  | 'reverse'
+  | 'silence';
+
+export interface DspParamSchema {
+  key: string;
+  label: string;
+  type: 'number' | 'enum' | 'boolean';
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  enumValues?: string[];
+  defaultValue: number | string | boolean;
+}
+
+export interface DspOperationSpec {
+  id: DspOperationId;
+  label: string;
+  category: 'dynamics' | 'amplitude' | 'envelope' | 'repair' | 'stereo' | 'spectral' | 'utility';
+  supportsSelection: boolean;
+  destructiveByDefault: boolean;
+  params: DspParamSchema[];
+}
+
+export interface DspParamValidationResult {
+  valid: boolean;
+  sanitized: Record<string, number | string | boolean>;
+  errors: string[];
+}
+
