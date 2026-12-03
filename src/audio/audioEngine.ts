@@ -1,8 +1,10 @@
 import type {
   AudioCapabilityReport,
   AudioClip,
+  AudioEngineErrorRecord,
   AudioEngineLifecycleSnapshot,
   AudioEngineLifecycleState,
+  AudioErrorCode,
   AudioResourceOwner,
   AudioTrack,
   BufferOwnershipMode,
@@ -13,6 +15,29 @@ import type {
   TrackEffects,
 } from '../types/daw';
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
+
+const MAX_ERROR_LOG_ENTRIES = 50;
+
+export class AudioEngineError extends Error {
+  readonly code: AudioErrorCode;
+  readonly recoverable: boolean;
+  readonly context?: Record<string, string | number | boolean>;
+
+  constructor(
+    code: AudioErrorCode,
+    message: string,
+    options: { recoverable?: boolean; context?: Record<string, string | number | boolean>; cause?: unknown } = {}
+  ) {
+    super(message);
+    this.name = 'AudioEngineError';
+    this.code = code;
+    this.recoverable = options.recoverable ?? true;
+    this.context = options.context;
+    if (options.cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = options.cause;
+    }
+  }
+}
 
 export interface AudioEnvironmentLike {
   AudioContext?: typeof AudioContext;
@@ -375,6 +400,8 @@ export class SoundForgeAudioEngine {
 
   private lifecycleState: AudioEngineLifecycleState = 'uninitialized';
   private lifecycleListeners = new Set<(snapshot: AudioEngineLifecycleSnapshot) => void>();
+  private errorLog: AudioEngineErrorRecord[] = [];
+  private errorListeners = new Set<(record: AudioEngineErrorRecord) => void>();
 
   private isPlaying = false;
   private startContextTime = 0;
@@ -421,6 +448,46 @@ export class SoundForgeAudioEngine {
     return this.bufferOwnership.get(key);
   }
 
+  onError(listener: (record: AudioEngineErrorRecord) => void): () => void {
+    this.errorListeners.add(listener);
+    return () => {
+      this.errorListeners.delete(listener);
+    };
+  }
+
+  getErrorLog(): AudioEngineErrorRecord[] {
+    return this.errorLog.map((entry) => ({
+      ...entry,
+      context: entry.context ? { ...entry.context } : undefined,
+    }));
+  }
+
+  clearErrorLog(): void {
+    this.errorLog = [];
+  }
+
+  reportError(
+    code: AudioErrorCode,
+    message: string,
+    options: { recoverable?: boolean; context?: Record<string, string | number | boolean> } = {}
+  ): AudioEngineErrorRecord {
+    const record: AudioEngineErrorRecord = {
+      code,
+      message,
+      recoverable: options.recoverable ?? true,
+      timestamp: new Date().toISOString(),
+      context: options.context ? { ...options.context } : undefined,
+    };
+    this.errorLog.push(record);
+    if (this.errorLog.length > MAX_ERROR_LOG_ENTRIES) {
+      this.errorLog.splice(0, this.errorLog.length - MAX_ERROR_LOG_ENTRIES);
+    }
+    for (const listener of this.errorListeners) {
+      listener(record);
+    }
+    return record;
+  }
+
   getCapabilities(env?: AudioEnvironmentLike): AudioCapabilityReport {
     return detectAudioCapabilities(env);
   }
@@ -431,17 +498,24 @@ export class SoundForgeAudioEngine {
       const AudioCtx = env?.AudioContext ?? env?.webkitAudioContext;
       if (typeof AudioCtx !== 'function') {
         this.setLifecycleState('error');
-        throw new Error('Web Audio API AudioContext is unavailable in this environment');
+        const msg = 'Web Audio API AudioContext is unavailable in this environment';
+        this.reportError('CONTEXT_UNAVAILABLE', msg, { recoverable: false });
+        throw new AudioEngineError('CONTEXT_UNAVAILABLE', msg, { recoverable: false });
       }
       this.ctx = new AudioCtx();
       this.setLifecycleState(this.ctx.state === 'running' ? 'running' : 'ready');
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().then(() => {
-        if (this.ctx && this.ctx.state === 'running') {
-          this.setLifecycleState('running');
-        }
-      });
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (this.ctx && this.ctx.state === 'running') {
+            this.setLifecycleState('running');
+          }
+        })
+        .catch((err: unknown) => {
+          this.reportError('CONTEXT_RESUME_FAILED', err instanceof Error ? err.message : 'Failed to resume AudioContext');
+        });
     }
     return this.ctx;
   }
@@ -498,11 +572,29 @@ export class SoundForgeAudioEngine {
 
     const res = await fetch(url);
     if (!res.ok) {
-      throw new Error(`Failed to fetch audio asset ${fileName}`);
+      const msg = `Failed to fetch audio asset ${fileName} (HTTP ${res.status})`;
+      this.reportError('ASSET_FETCH_FAILED', msg, {
+        context: { projectId, sourceType, fileName, status: res.status },
+      });
+      throw new AudioEngineError('ASSET_FETCH_FAILED', msg, {
+        context: { projectId, sourceType, fileName, status: res.status },
+      });
     }
     const arrayBuffer = await res.arrayBuffer();
     const ctx = this.ensureContext();
-    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    let decoded: AudioBuffer;
+    try {
+      decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    } catch (err) {
+      const msg = `Failed to decode audio asset ${fileName}`;
+      this.reportError('DECODE_FAILED', msg, {
+        context: { projectId, sourceType, fileName },
+      });
+      throw new AudioEngineError('DECODE_FAILED', msg, {
+        cause: err,
+        context: { projectId, sourceType, fileName },
+      });
+    }
     this.setCachedBuffer(projectId, sourceType, fileName, decoded, {
       owner: 'engine',
       mode: 'owned',

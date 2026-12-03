@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectAudioCapabilities, SoundForgeAudioEngine } from '../audioEngine';
+import { AudioEngineError, detectAudioCapabilities, SoundForgeAudioEngine } from '../audioEngine';
 
 function createMockAudioContextClass(sampleRate = 44100, initialState: AudioContextState = 'running') {
   return class MockAudioContext {
@@ -146,6 +146,46 @@ describe('AudioContext capability detection and fallback states (PR 002)', () =>
       } else {
         (globalThis as Record<string, unknown>).window = originalWindow;
       }
+    }
+  });
+});
+
+describe('Centralized audio error reporting (PR 003)', () => {
+  it('records structured errors, notifies listeners, and caps ring buffer at 50', () => {
+    const engine = new SoundForgeAudioEngine();
+    const received: string[] = [];
+    const unsubscribe = engine.onError((record) => received.push(record.code));
+
+    for (let i = 0; i < 60; i++) {
+      engine.reportError('GRAPH_ERROR', `Graph issue ${i}`, { context: { index: i } });
+    }
+
+    assert.equal(received.length, 60);
+    const log = engine.getErrorLog();
+    assert.equal(log.length, 50);
+    assert.equal(log[0].context?.index, 10);
+    assert.equal(log[49].context?.index, 59);
+
+    unsubscribe();
+    engine.clearErrorLog();
+    assert.equal(engine.getErrorLog().length, 0);
+  });
+
+  it('reports ASSET_FETCH_FAILED when loadBuffer receives non-OK HTTP status', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({ ok: false, status: 404 })) as unknown as typeof fetch;
+    try {
+      const engine = new SoundForgeAudioEngine();
+      await assert.rejects(
+        () => engine.loadBuffer('proj-1', 'project', 'missing.wav'),
+        (err: unknown) => err instanceof AudioEngineError && err.code === 'ASSET_FETCH_FAILED'
+      );
+      const log = engine.getErrorLog();
+      assert.equal(log.length, 1);
+      assert.equal(log[0].code, 'ASSET_FETCH_FAILED');
+      assert.equal(log[0].context?.status, 404);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });
