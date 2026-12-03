@@ -130,6 +130,12 @@ export interface FolderTrackNode {
   visibleTracks: AudioTrack[];
 }
 
+export interface TimelineRangeSelection {
+  startSec: number;
+  endSec: number;
+  trackIds?: string[];
+}
+
 export interface AudioTrack {
   id: string;
   name: string;
