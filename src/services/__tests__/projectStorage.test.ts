@@ -20,7 +20,10 @@ import {
   buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
   clearAutosaveDraft,
+  computeBufferSha256,
   createProjectSnapshot,
+  findDuplicateAssetByHash,
+  listDuplicateMediaGroups,
   listProjectSnapshots,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
@@ -331,5 +334,38 @@ describe('Media import validation and size limits (PR 018)', () => {
     );
     assert.equal(oversized.valid, false);
     assert.match(oversized.error ?? '', /exceeds limit/i);
+  });
+});
+
+describe('Audio asset hashing and duplicate detection (PR 019)', () => {
+  it('computes SHA-256 hashes and detects duplicate audio assets', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr019-'));
+    try {
+      const audioDir = path.join(tmpDir, 'audio');
+      fs.mkdirSync(audioDir, { recursive: true });
+
+      const wavA = createMinimalWavBuffer(44100, 2, 128);
+      const wavB = Buffer.from(wavA);
+      const wavUnique = createMinimalWavBuffer(48000, 2, 128);
+
+      fs.writeFileSync(path.join(audioDir, 'take1.wav'), wavA);
+      fs.writeFileSync(path.join(audioDir, 'take1_copy.wav'), wavB);
+      fs.writeFileSync(path.join(audioDir, 'unique.wav'), wavUnique);
+
+      const digestA = computeBufferSha256(wavA);
+      assert.equal(digestA.length, 64);
+      assert.equal(digestA, computeBufferSha256(wavB));
+      assert.notEqual(digestA, computeBufferSha256(wavUnique));
+
+      const match = findDuplicateAssetByHash(tmpDir, 'demo', digestA);
+      assert.ok(match);
+      assert.equal(match.fileName, 'take1.wav');
+
+      const groups = listDuplicateMediaGroups(tmpDir, 'demo');
+      assert.equal(groups.length, 1);
+      assert.deepEqual(groups[0].files, ['take1.wav', 'take1_copy.wav']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

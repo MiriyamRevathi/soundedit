@@ -1,5 +1,6 @@
 import type {
   AutosaveRecoveryPrompt,
+  DuplicateAssetMatch,
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
@@ -124,6 +125,13 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(id)}/media-index${qs}`
     );
     return data.index;
+  },
+
+  async findDuplicateMediaAssets(id: string): Promise<DuplicateAssetMatch[]> {
+    const data = await jsonRequest<{ duplicates: DuplicateAssetMatch[] }>(
+      `/api/projects/${encodeURIComponent(id)}/media-duplicates`
+    );
+    return data.duplicates;
   },
 
   async checkMissingMedia(id: string): Promise<MissingMediaReport> {

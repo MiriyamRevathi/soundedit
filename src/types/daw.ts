@@ -345,7 +345,13 @@ export interface MediaAssetIndexEntry {
   duration: number;
   sampleRate: number;
   channels: number;
+  sha256?: string;
   indexedAt: string;
+}
+
+export interface DuplicateAssetMatch {
+  sha256: string;
+  files: string[];
 }
 
 export interface MediaAssetIndex {

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -118,6 +119,10 @@ export function readWavMetadataFromFile(filePath: string): { duration: number; s
   return { channels: 2, sampleRate: 44100, duration: 0 };
 }
 
+export function computeBufferSha256(data: Uint8Array): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
 export function buildProjectMediaIndex(projDir: string, projectId: string): MediaAssetIndex {
   const audioDir = resolveSafeStoragePath(projDir, 'audio');
   const indexPath = resolveSafeStoragePath(projDir, 'assets', 'media-index.json');
@@ -131,6 +136,7 @@ export function buildProjectMediaIndex(projDir: string, projectId: string): Medi
       if (!stat.isFile()) continue;
       const ext = path.extname(fileName).toLowerCase();
       const meta = ext === '.wav' ? readWavMetadataFromFile(fullPath) : { duration: 0, sampleRate: 44100, channels: 2 };
+      const sha256 = computeBufferSha256(fs.readFileSync(fullPath));
       entries.push({
         fileName,
         ext,
@@ -138,6 +144,7 @@ export function buildProjectMediaIndex(projDir: string, projectId: string): Medi
         duration: meta.duration,
         sampleRate: meta.sampleRate,
         channels: meta.channels,
+        sha256,
         indexedAt: now,
       });
     }
@@ -150,6 +157,36 @@ export function buildProjectMediaIndex(projDir: string, projectId: string): Medi
   };
   atomicWriteJsonFile(indexPath, index);
   return index;
+}
+
+export function findDuplicateAssetByHash(
+  projDir: string,
+  projectId: string,
+  sha256: string
+): MediaAssetIndexEntry | null {
+  const index = readOrBuildProjectMediaIndex(projDir, projectId);
+  return index.entries.find((e) => e.sha256 === sha256) ?? null;
+}
+
+export function listDuplicateMediaGroups(
+  projDir: string,
+  projectId: string
+): Array<{ sha256: string; files: string[] }> {
+  const index = buildProjectMediaIndex(projDir, projectId);
+  const byHash = new Map<string, string[]>();
+  for (const entry of index.entries) {
+    if (!entry.sha256) continue;
+    const list = byHash.get(entry.sha256) ?? [];
+    list.push(entry.fileName);
+    byHash.set(entry.sha256, list);
+  }
+  const groups: Array<{ sha256: string; files: string[] }> = [];
+  for (const [sha256, files] of byHash.entries()) {
+    if (files.length > 1) {
+      groups.push({ sha256, files });
+    }
+  }
+  return groups;
 }
 
 export function readOrBuildProjectMediaIndex(projDir: string, projectId: string): MediaAssetIndex {
