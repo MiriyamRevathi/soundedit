@@ -5,9 +5,11 @@ import type {
   ClipCrossfadeSpec,
   ClipEditMetadata,
   CrossfadeCurve,
+  FolderTrackNode,
   GridDivision,
   ProjectData,
   TimecodeParts,
+  TrackGroup,
 } from '../types/daw';
 
 export const MIN_CLIP_DURATION_SEC = 0.1;
@@ -391,4 +393,58 @@ export function formatTimecodeMs(sec: number): TimecodeParts {
     millis
   ).padStart(3, '0')}`;
   return { minutes, seconds, millis, formatted };
+}
+
+export function createTrackGroup(
+  groups: readonly TrackGroup[],
+  name: string,
+  color = '#A78BFA',
+  id = `group-${Date.now()}-${groups.length + 1}`
+): { groups: TrackGroup[]; createdGroup: TrackGroup } {
+  const cleanName = String(name || 'Group Bus').trim() || 'Group Bus';
+  const createdGroup: TrackGroup = {
+    id,
+    name: cleanName,
+    color,
+    volume: 1,
+    muted: false,
+    collapsed: false,
+  };
+  return {
+    groups: [...groups, createdGroup],
+    createdGroup,
+  };
+}
+
+export function assignTrackToGroup(
+  tracks: readonly AudioTrack[],
+  groups: readonly TrackGroup[],
+  trackId: string,
+  groupId: string | null
+): AudioTrack[] {
+  if (groupId !== null && !groups.some((g) => g.id === groupId)) {
+    throw new Error(`Track group not found: ${groupId}`);
+  }
+  return tracks.map((t) => (t.id === trackId ? { ...t, groupId } : t));
+}
+
+export function toggleGroupCollapsed(groups: readonly TrackGroup[], groupId: string): TrackGroup[] {
+  return groups.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g));
+}
+
+export function buildFolderTrackTree(
+  tracks: readonly AudioTrack[],
+  groups: readonly TrackGroup[]
+): { folders: FolderTrackNode[]; ungrouped: AudioTrack[] } {
+  const validGroupIds = new Set(groups.map((g) => g.id));
+  const folders: FolderTrackNode[] = groups.map((group) => {
+    const children = tracks.filter((t) => t.groupId === group.id);
+    return {
+      group,
+      tracks: children,
+      visibleTracks: group.collapsed ? [] : children,
+    };
+  });
+  const ungrouped = tracks.filter((t) => !t.groupId || !validGroupIds.has(t.groupId));
+  return { folders, ungrouped };
 }
