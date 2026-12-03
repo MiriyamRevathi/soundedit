@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AudioEngineError,
+  AudioNodeConnectionManager,
   computeEffectiveTrackGain,
   computeTimeDomainMetrics,
   createAudioFormatSpec,
@@ -14,6 +15,7 @@ import {
   normalizeChannelCount,
   normalizeSampleRate,
   resolveClipScheduleWindow,
+  safeDisconnectNode,
   SoundForgeAudioEngine,
   SUPPORTED_SAMPLE_RATES,
 } from '../audioEngine';
@@ -335,5 +337,44 @@ describe('Audio buffer memory budgeting (PR 006)', () => {
     engine.setCachedBuffer('p1', 'project', 'huge.wav', oversized);
     const errors = engine.getErrorLog();
     assert.equal(errors[errors.length - 1]?.code, 'BUDGET_EXCEEDED');
+  });
+});
+
+describe('Safe node graph connection management (PR 007)', () => {
+  it('prevents duplicate edges and disconnects owned nodes safely', () => {
+    const manager = new AudioNodeConnectionManager();
+    let connectCalls = 0;
+    let disconnectCalls = 0;
+
+    const srcNode = {
+      connect: () => {
+        connectCalls++;
+      },
+      disconnect: () => {
+        disconnectCalls++;
+      },
+    };
+    const destNode = {} as AudioNode;
+
+    assert.equal(manager.connectOnce('track:t1', srcNode, destNode), true);
+    assert.equal(manager.connectOnce('track:t1', srcNode, destNode), false);
+    assert.equal(connectCalls, 1);
+    assert.equal(manager.getEdgeCount(), 1);
+
+    const removed = manager.disconnectOwner('track:t1');
+    assert.equal(removed, 1);
+    assert.equal(disconnectCalls, 1);
+    assert.equal(manager.getEdgeCount(), 0);
+    assert.equal(manager.getDisconnectedCount(), 1);
+
+    assert.equal(
+      safeDisconnectNode({
+        disconnect: () => {
+          throw new Error('already disconnected');
+        },
+      }),
+      false
+    );
+    assert.equal(safeDisconnectNode(null), false);
   });
 });
