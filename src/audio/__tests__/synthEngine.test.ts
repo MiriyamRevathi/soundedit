@@ -4,8 +4,10 @@ import {
   BUILT_IN_SYNTH_PRESETS,
   MidiControllerTracker,
   applyVelocityRamp,
+  computeModulatedSynthTargets,
   computePitchBendSemitones,
   deserializeSynthPreset,
+  evaluateLfoWaveSample,
   evaluateMidiExpressionAtBeat,
   exportMidiNotesToSmfBytes,
   humanizeNoteVelocities,
@@ -164,5 +166,26 @@ describe('Phase 7 synthEngine — PR 066 synth preset serialization', () => {
 
     const bad = deserializeSynthPreset('not json');
     assert.equal(bad.valid, false);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 067 oscillator and filter parameter modulation', () => {
+  it('evaluates bipolar LFO shapes and computes bounded modulation matrix targets', () => {
+    assert.ok(Math.abs(evaluateLfoWaveSample('sine', 0.25) - 1) < 1e-6);
+    assert.equal(evaluateLfoWaveSample('square', 0.75), -1);
+
+    const base = BUILT_IN_SYNTH_PRESETS[0].settings;
+    const mod = computeModulatedSynthTargets(
+      { ...base, cutoff: 1000, detune: 10 },
+      { lfo1: 0.5, velocity: 1.0, modWheel: 0.5 },
+      [
+        { id: 'm1', source: 'velocity', target: 'cutoff', amount: 1 / 3, enabled: true }, // +1 octave -> 2000Hz
+        { id: 'm2', source: 'lfo1', target: 'detune', amount: 0.5, enabled: true }, // +12.5 cents -> 22.5
+        { id: 'm3', source: 'modWheel', target: 'subMix', amount: 1, enabled: false },
+      ]
+    );
+    assert.ok(Math.abs(mod.cutoffHz - 2000) < 1);
+    assert.equal(mod.detuneCents, 22.5);
+    assert.equal(mod.subMix, base.subMix);
   });
 });

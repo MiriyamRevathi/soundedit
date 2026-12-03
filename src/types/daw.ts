@@ -1133,3 +1133,21 @@ export interface SynthPresetValidationResult {
   errors: string[];
 }
 
+export type SynthModSource = 'lfo1' | 'env2' | 'velocity' | 'modWheel';
+export type SynthModTarget = 'cutoff' | 'resonance' | 'detune' | 'subMix';
+
+export interface SynthModMatrixSlot {
+  id: string;
+  source: SynthModSource;
+  target: SynthModTarget;
+  amount: number; // -1..+1 normalized modulation depth
+  enabled: boolean;
+}
+
+export interface SynthModulatedTargets {
+  cutoffHz: number;
+  resonance: number;
+  detuneCents: number;
+  subMix: number;
+}
+
