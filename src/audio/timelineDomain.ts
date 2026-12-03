@@ -1,4 +1,4 @@
-import type { AudioClip, AudioTrack, ProjectData } from '../types/daw';
+import type { AudioClip, AudioTrack, ClipEditMetadata, ProjectData } from '../types/daw';
 
 export const MIN_CLIP_DURATION_SEC = 0.1;
 
@@ -158,4 +158,39 @@ export function splitClipInProject(
     project: { ...project, tracks: res.tracks },
     createdClipId: res.createdClipId,
   };
+}
+
+export function applyClipNonDestructiveEdit(
+  clip: AudioClip,
+  patch: Partial<Omit<ClipEditMetadata, 'editHistory'>>,
+  historyLabel?: string
+): AudioClip {
+  const prev = clip.edits ?? {};
+  const nextRate =
+    patch.playbackRate !== undefined && Number.isFinite(patch.playbackRate)
+      ? Math.max(0.25, Math.min(4, patch.playbackRate))
+      : prev.playbackRate;
+  const nextPitch =
+    patch.pitchSemitones !== undefined && Number.isFinite(patch.pitchSemitones)
+      ? Math.max(-24, Math.min(24, patch.pitchSemitones))
+      : prev.pitchSemitones;
+  const history = [...(prev.editHistory ?? [])];
+  if (historyLabel) {
+    history.push(historyLabel);
+  }
+  return {
+    ...clip,
+    edits: {
+      ...prev,
+      ...patch,
+      ...(nextRate !== undefined ? { playbackRate: nextRate } : {}),
+      ...(nextPitch !== undefined ? { pitchSemitones: nextPitch } : {}),
+      editHistory: history.slice(-50),
+    },
+  };
+}
+
+export function resetClipNonDestructiveEdits(clip: AudioClip): AudioClip {
+  const { edits: _removed, ...rest } = clip;
+  return { ...rest };
 }

@@ -1277,6 +1277,7 @@ export class SoundForgeAudioEngine {
       if (!graph) continue;
 
       for (const clip of track.clips) {
+        if (clip.edits?.regionMuted) continue;
         const buffer = this.getCachedBuffer(project.id, clip.sourceType, clip.fileName);
         if (!buffer) continue;
 
@@ -1285,6 +1286,9 @@ export class SoundForgeAudioEngine {
 
         const src = ctx.createBufferSource();
         src.buffer = buffer;
+        if (clip.edits?.playbackRate && Number.isFinite(clip.edits.playbackRate)) {
+          src.playbackRate.value = Math.max(0.25, Math.min(4, clip.edits.playbackRate));
+        }
 
         const clipGain = ctx.createGain();
         if (win.fadeIn > 0.005) {
