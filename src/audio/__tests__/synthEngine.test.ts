@@ -6,6 +6,9 @@ import {
   normalizeMidiControlEvent,
   normalizeMidiSequence,
   parseSmfBytesToMidiNotes,
+  quantizeBeatPosition,
+  quantizeMidiNotes,
+  snapDivisionToBeats,
   validateMidiNote,
 } from '../synthEngine.ts';
 
@@ -59,5 +62,27 @@ describe('Phase 7 synthEngine — PR 062 MIDI file import and export (SMF)', () 
     assert.equal(parsed.notes[1].pitch, 64);
     assert.equal(parsed.notes[2].startBeat, 1.5);
     assert.equal(parsed.notes[2].durationBeats, 0.5);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 063 piano-roll quantization and snap settings', () => {
+  it('quantizes beats to 1/16, supports partial strength and odd-subdivision swing', () => {
+    assert.equal(snapDivisionToBeats('1/16'), 0.25);
+    assert.ok(Math.abs(snapDivisionToBeats('1/8T') - 1 / 3) < 1e-6);
+
+    const hard = quantizeBeatPosition(0.29, {
+      division: '1/16',
+      strength: 1,
+      swing: 0,
+      quantizeDuration: false,
+    });
+    assert.equal(hard, 0.25);
+
+    const swung = quantizeMidiNotes(
+      [{ id: 'q1', pitch: 60, startBeat: 0.24, durationBeats: 0.22, velocity: 0.9 }],
+      { division: '1/16', strength: 1, swing: 0.2, quantizeDuration: true }
+    );
+    assert.equal(swung[0].startBeat, 0.3); // 0.25 + 0.2 * 0.25
+    assert.equal(swung[0].durationBeats, 0.25);
   });
 });

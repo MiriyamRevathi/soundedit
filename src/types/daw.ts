@@ -1087,3 +1087,12 @@ export interface SmfParseResult {
   notes: MidiNote[];
 }
 
+export type PianoRollSnapDivision = '1/4' | '1/8' | '1/8T' | '1/16' | '1/16T' | '1/32';
+
+export interface PianoRollQuantizeConfig {
+  division: PianoRollSnapDivision;
+  strength: number; // 0..1
+  swing: number; // 0..0.75 applied to odd subdivisions
+  quantizeDuration: boolean;
+}
+

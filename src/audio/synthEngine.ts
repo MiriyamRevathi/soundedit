@@ -3,6 +3,8 @@ import type {
   MidiNote,
   MidiNoteValidationResult,
   MidiPitchBendEvent,
+  PianoRollQuantizeConfig,
+  PianoRollSnapDivision,
   SmfParseResult,
   SynthSettings,
 } from '../types/daw';
@@ -428,4 +430,66 @@ export function parseSmfBytesToMidiNotes(bytes: Uint8Array): SmfParseResult {
     bpm,
     notes: normalizeMidiSequence(notes),
   };
+}
+
+/**
+ * Converts a musical snap grid label into beat units (quarter note = 1 beat).
+ */
+export function snapDivisionToBeats(division: PianoRollSnapDivision): number {
+  switch (division) {
+    case '1/4':
+      return 1;
+    case '1/8':
+      return 0.5;
+    case '1/8T':
+      return 1 / 3;
+    case '1/16':
+      return 0.25;
+    case '1/16T':
+      return 1 / 6;
+    case '1/32':
+      return 0.125;
+    default:
+      return 0.25;
+  }
+}
+
+/**
+ * Quantizes a single beat offset toward the selected grid division with configurable
+ * strength and swing offset on odd grid indices.
+ */
+export function quantizeBeatPosition(beat: number, config: PianoRollQuantizeConfig): number {
+  const safeBeat = Math.max(0, Number.isFinite(beat) ? beat : 0);
+  const grid = snapDivisionToBeats(config.division);
+  const strength = Math.max(0, Math.min(1, Number.isFinite(config.strength) ? config.strength : 1));
+  const swing = Math.max(0, Math.min(0.75, Number.isFinite(config.swing) ? config.swing : 0));
+
+  const gridIdx = Math.round(safeBeat / grid);
+  const isOdd = gridIdx % 2 === 1;
+  const target = Math.max(0, gridIdx * grid + (isOdd ? swing * grid : 0));
+  const quantized = safeBeat + (target - safeBeat) * strength;
+  return Math.round(quantized * 1_000_000) / 1_000_000;
+}
+
+/**
+ * Quantizes MIDI note start times and optionally snaps note durations to grid multiples.
+ */
+export function quantizeMidiNotes(
+  notes: MidiNote[],
+  config: PianoRollQuantizeConfig
+): MidiNote[] {
+  const grid = snapDivisionToBeats(config.division);
+  const strength = Math.max(0, Math.min(1, Number.isFinite(config.strength) ? config.strength : 1));
+
+  return notes.map((raw) => {
+    const note = validateMidiNote(raw).sanitized;
+    const startBeat = quantizeBeatPosition(note.startBeat, config);
+    let durationBeats = note.durationBeats;
+    if (config.quantizeDuration) {
+      const snappedDur = Math.max(grid, Math.round(note.durationBeats / grid) * grid);
+      durationBeats = note.durationBeats + (snappedDur - note.durationBeats) * strength;
+      durationBeats = Math.round(durationBeats * 1_000_000) / 1_000_000;
+    }
+    return { ...note, startBeat, durationBeats };
+  });
 }
