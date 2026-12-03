@@ -11,12 +11,14 @@ import {
   computeSendContribution,
   computeSidechainDuckGainLinear,
   createDefaultEffectChain,
+  createInitialMeterBallistics,
   createMixerBus,
   evaluateEffectBypassAtTime,
   evaluateTrackVolumeAndPanAtTime,
   removeTrackSend,
   reorderEffectChain,
   resolveTrackEffectiveRoute,
+  stepMeterBallistics,
   upsertTrackSend,
   validateCompressorSettings,
   validateEqBandParams,
@@ -204,5 +206,28 @@ describe('Phase 6 mixerRouting — PR 057 track automation for volume and pan', 
     assert.equal(mid.pan, 0);
     assert.ok(Math.abs(mid.panLeftGain - Math.SQRT1_2) < 1e-4);
     assert.ok(Math.abs(mid.panRightGain - Math.SQRT1_2) < 1e-4);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 058 mixer meter ballistics and peak hold', () => {
+  it('captures instantaneous transients, holds peak for holdSec, decays smoothly, and latches clip', () => {
+    let meter = createInitialMeterBallistics();
+    meter = stepMeterBallistics(meter, 0.9, 0.4, 0.016);
+    assert.equal(meter.levelLinear, 0.9);
+    assert.equal(meter.peakHoldLinear, 0.9);
+    assert.equal(meter.clipped, false);
+
+    // Silence for 0.5s: level falls, peak hold stays locked above level
+    meter = stepMeterBallistics(meter, 0, 0, 0.5);
+    assert.ok(meter.levelLinear < 0.35);
+    assert.equal(meter.peakHoldLinear, 0.9);
+
+    // Silence for another 2.0s: hold expires and peak hold decays
+    meter = stepMeterBallistics(meter, 0, 0, 2.0);
+    assert.ok(meter.peakHoldLinear < 0.9);
+
+    // Clipping transient latches clipped state
+    meter = stepMeterBallistics(meter, 1.05, 0.6, 0.016);
+    assert.equal(meter.clipped, true);
   });
 });

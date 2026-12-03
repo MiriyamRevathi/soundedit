@@ -1013,3 +1013,18 @@ export interface TrackVolumePanEvaluation {
   panRightGain: number;
 }
 
+export interface MeterBallisticsConfig {
+  falloffDbPerSec: number;
+  peakHoldSec: number;
+  peakHoldDecayDbPerSec: number;
+  rmsIntegrationMs: number;
+}
+
+export interface MeterBallisticsState {
+  levelLinear: number;
+  rmsLinear: number;
+  peakHoldLinear: number;
+  peakHoldRemainingSec: number;
+  clipped: boolean;
+}
+
