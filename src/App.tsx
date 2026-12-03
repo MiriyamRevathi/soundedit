@@ -23,6 +23,12 @@ import {
 } from './types/daw';
 import { audioEngine } from './audio/audioEngine';
 import {
+  deleteClipFromTracks,
+  duplicateClipInTracks,
+  splitClipInTracks,
+  updateClipInTracks,
+} from './audio/timelineDomain';
+import {
   applyFadeInBuffer,
   applyFadeOutBuffer,
   applyNoiseReductionBuffer,
@@ -429,46 +435,20 @@ export default function App() {
     (trackId: string, clipId: string, patch: Partial<AudioClip>) => {
       mutateProject((prev) => ({
         ...prev,
-        tracks: prev.tracks.map((t) =>
-          t.id === trackId
-            ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)) }
-            : t
-        ),
+        tracks: updateClipInTracks(prev.tracks, trackId, clipId, patch),
       }));
     },
     [mutateProject]
   );
 
   const handleSplitClipAt = (trackId: string, clipId: string, splitLocalSec: number) => {
-    mutateProject((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) => {
-        if (t.id !== trackId) return t;
-        const idx = t.clips.findIndex((c) => c.id === clipId);
-        if (idx === -1) return t;
-        const clip = t.clips[idx];
-        if (splitLocalSec <= 0.08 || splitLocalSec >= clip.duration - 0.08) return t;
-
-        const first: AudioClip = {
-          ...clip,
-          duration: Number(splitLocalSec.toFixed(3)),
-          fadeOut: Math.min(clip.fadeOut, 0.02),
-        };
-        const second: AudioClip = {
-          ...clip,
-          id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          name: `${clip.name} (2)`,
-          startTime: Number((clip.startTime + splitLocalSec).toFixed(3)),
-          offset: Number((clip.offset + splitLocalSec).toFixed(3)),
-          duration: Number((clip.duration - splitLocalSec).toFixed(3)),
-          fadeIn: 0.01,
-        };
-        const nextClips = [...t.clips];
-        nextClips.splice(idx, 1, first, second);
-        setSelectedClipId(second.id);
-        return { ...t, clips: nextClips };
-      }),
-    }));
+    mutateProject((prev) => {
+      const res = splitClipInTracks(prev.tracks, trackId, clipId, splitLocalSec);
+      if (res.createdClipId) {
+        setSelectedClipId(res.createdClipId);
+      }
+      return { ...prev, tracks: res.tracks };
+    });
   };
 
   const handleSplitSelectedClip = () => {
@@ -486,33 +466,20 @@ export default function App() {
 
   const handleDuplicateSelectedClip = () => {
     if (!project || !selectedTrackId || !selectedClipId) return;
-    mutateProject((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) => {
-        if (t.id !== selectedTrackId) return t;
-        const orig = t.clips.find((c) => c.id === selectedClipId);
-        if (!orig) return t;
-        const copy: AudioClip = {
-          ...orig,
-          id: `clip-${Date.now()}`,
-          name: `${orig.name} Copy`,
-          startTime: Number((orig.startTime + orig.duration).toFixed(3)),
-        };
-        setSelectedClipId(copy.id);
-        return { ...t, clips: [...t.clips, copy] };
-      }),
-    }));
+    mutateProject((prev) => {
+      const res = duplicateClipInTracks(prev.tracks, selectedTrackId, selectedClipId);
+      if (res.createdClipId) {
+        setSelectedClipId(res.createdClipId);
+      }
+      return { ...prev, tracks: res.tracks };
+    });
   };
 
   const handleDeleteSelectedClip = () => {
     if (!selectedTrackId || !selectedClipId) return;
     mutateProject((prev) => ({
       ...prev,
-      tracks: prev.tracks.map((t) =>
-        t.id === selectedTrackId
-          ? { ...t, clips: t.clips.filter((c) => c.id !== selectedClipId) }
-          : t
-      ),
+      tracks: deleteClipFromTracks(prev.tracks, selectedTrackId, selectedClipId),
     }));
     setSelectedClipId(null);
   };
