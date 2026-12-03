@@ -4,8 +4,11 @@ import {
   MASTER_BUS_ID,
   assignTrackOutputBus,
   buildDefaultMasterBus,
+  computeSendContribution,
   createMixerBus,
+  removeTrackSend,
   resolveTrackEffectiveRoute,
+  upsertTrackSend,
 } from '../mixerRouting.ts';
 
 describe('Phase 6 mixerRouting — PR 051 explicit mixer bus routing model', () => {
@@ -25,5 +28,36 @@ describe('Phase 6 mixerRouting — PR 051 explicit mixer bus routing model', () 
     const mutedRoute = resolveTrackEffectiveRoute('track-kick', assignments, buses);
     assert.equal(mutedRoute.mutedByBus, true);
     assert.equal(mutedRoute.effectiveGain, 0);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 052 send and return effects buses', () => {
+  it('computes pre-fader vs post-fader send feeds and manages send mutations', () => {
+    const reverbReturn = createMixerBus('bus-reverb', 'Plate Return', 'aux', MASTER_BUS_ID);
+    reverbReturn.volume = 0.8;
+
+    let sends = upsertTrackSend([], {
+      id: 'snd-1',
+      sourceId: 'track-vox',
+      returnBusId: 'bus-reverb',
+      level: 0.5,
+      preFader: false,
+      muted: false,
+    });
+
+    assert.equal(
+      computeSendContribution(sends[0], { volume: 0.5, mute: false }, reverbReturn),
+      0.2
+    );
+    assert.equal(computeSendContribution(sends[0], { volume: 0.5, mute: true }, reverbReturn), 0);
+
+    sends = upsertTrackSend(sends, { ...sends[0], preFader: true });
+    assert.equal(
+      computeSendContribution(sends[0], { volume: 0.5, mute: true }, reverbReturn),
+      0.4
+    );
+
+    sends = removeTrackSend(sends, 'snd-1');
+    assert.equal(sends.length, 0);
   });
 });

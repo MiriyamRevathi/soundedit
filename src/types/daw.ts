@@ -945,3 +945,12 @@ export interface TrackBusAssignment {
   outputBusId: string;
 }
 
+export interface SendRouteConfig {
+  id: string;
+  sourceId: string;
+  returnBusId: string;
+  level: number;
+  preFader: boolean;
+  muted: boolean;
+}
+
