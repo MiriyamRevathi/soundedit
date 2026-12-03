@@ -4,10 +4,17 @@ import {
   AudioEngineError,
   computeEffectiveTrackGain,
   computeTimeDomainMetrics,
+  createAudioFormatSpec,
   detectAudioCapabilities,
+  durationForFrames,
+  framesForDuration,
+  getChannelLayout,
   getClipDurationSafe,
+  normalizeChannelCount,
+  normalizeSampleRate,
   resolveClipScheduleWindow,
   SoundForgeAudioEngine,
+  SUPPORTED_SAMPLE_RATES,
 } from '../audioEngine';
 import type { AudioClip, TrackGroup } from '../../types/daw';
 
@@ -265,5 +272,36 @@ describe('Deterministic audio-engine unit tests (PR 004)', () => {
     assert.equal(resolveClipScheduleWindow(baseClip, 6.0, 10, 6.0), null);
     assert.equal(resolveClipScheduleWindow({ ...baseClip, offset: 6.0 }, 0, 10, 6.0), null);
     assert.equal(getClipDurationSafe({ ...baseClip, duration: 0.001 }), 0.05);
+  });
+});
+
+describe('Sample-rate and channel-layout utilities (PR 005)', () => {
+  it('normalizes and clamps sample rates with safe fallbacks', () => {
+    assert.ok(SUPPORTED_SAMPLE_RATES.includes(48000));
+    assert.equal(normalizeSampleRate(48000), 48000);
+    assert.equal(normalizeSampleRate(1000), 8000);
+    assert.equal(normalizeSampleRate(384000), 192000);
+    assert.equal(normalizeSampleRate(Number.NaN), 44100);
+    assert.equal(normalizeSampleRate(-100, 48000), 48000);
+  });
+
+  it('normalizes channel counts, builds AudioFormatSpec, and converts frames/durations', () => {
+    assert.equal(normalizeChannelCount(1), 1);
+    assert.equal(normalizeChannelCount(2), 2);
+    assert.equal(normalizeChannelCount(6), 2);
+    assert.equal(getChannelLayout(1), 'mono');
+    assert.equal(getChannelLayout(2), 'stereo');
+
+    assert.deepEqual(createAudioFormatSpec(96000, 1), {
+      sampleRate: 96000,
+      channels: 1,
+      layout: 'mono',
+    });
+
+    const frames = framesForDuration(2.5, 48000);
+    assert.equal(frames, 120000);
+    assert.equal(durationForFrames(frames, 48000), 2.5);
+    assert.equal(framesForDuration(0, 44100), 0);
+    assert.equal(durationForFrames(-5, 44100), 0);
   });
 });

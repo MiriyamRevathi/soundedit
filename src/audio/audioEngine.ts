@@ -1,10 +1,12 @@
 import type {
   AudioCapabilityReport,
+  AudioChannelLayout,
   AudioClip,
   AudioEngineErrorRecord,
   AudioEngineLifecycleSnapshot,
   AudioEngineLifecycleState,
   AudioErrorCode,
+  AudioFormatSpec,
   AudioResourceOwner,
   AudioTrack,
   BufferOwnershipMode,
@@ -19,6 +21,50 @@ import type {
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
 
 const MAX_ERROR_LOG_ENTRIES = 50;
+export const MIN_SAMPLE_RATE = 8000;
+export const MAX_SAMPLE_RATE = 192000;
+export const SUPPORTED_SAMPLE_RATES = [22050, 44100, 48000, 88200, 96000] as const;
+
+export function normalizeSampleRate(rate: number | undefined, fallback = 44100): number {
+  const safeFallback =
+    Number.isFinite(fallback) && fallback >= MIN_SAMPLE_RATE && fallback <= MAX_SAMPLE_RATE
+      ? Math.round(fallback)
+      : 44100;
+  if (rate === undefined || !Number.isFinite(rate) || rate <= 0) {
+    return safeFallback;
+  }
+  return Math.round(Math.max(MIN_SAMPLE_RATE, Math.min(MAX_SAMPLE_RATE, rate)));
+}
+
+export function normalizeChannelCount(channels: number | undefined): 1 | 2 {
+  return channels === 1 ? 1 : 2;
+}
+
+export function getChannelLayout(channels: 1 | 2): AudioChannelLayout {
+  return channels === 1 ? 'mono' : 'stereo';
+}
+
+export function createAudioFormatSpec(sampleRate?: number, channels?: number): AudioFormatSpec {
+  const normalizedRate = normalizeSampleRate(sampleRate);
+  const normalizedChannels = normalizeChannelCount(channels);
+  return {
+    sampleRate: normalizedRate,
+    channels: normalizedChannels,
+    layout: getChannelLayout(normalizedChannels),
+  };
+}
+
+export function framesForDuration(durationSec: number, sampleRate: number): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+  const safeRate = normalizeSampleRate(sampleRate);
+  return Math.max(1, Math.ceil(durationSec * safeRate));
+}
+
+export function durationForFrames(frames: number, sampleRate: number): number {
+  if (!Number.isFinite(frames) || frames <= 0) return 0;
+  const safeRate = normalizeSampleRate(sampleRate);
+  return frames / safeRate;
+}
 
 export class AudioEngineError extends Error {
   readonly code: AudioErrorCode;
@@ -1022,12 +1068,11 @@ export class SoundForgeAudioEngine {
     options: { sampleRate?: number; channels?: 1 | 2; durationSec?: number } = {}
   ): Promise<AudioBuffer> {
     await this.preloadProjectBuffers(project);
-    const sampleRate = options.sampleRate ?? project.sampleRate ?? 44100;
-    const channels = options.channels ?? 2;
+    const spec = createAudioFormatSpec(options.sampleRate ?? project.sampleRate, options.channels);
     const durationSec = options.durationSec ?? this.getProjectDuration(project);
-    const totalFrames = Math.max(1, Math.ceil(durationSec * sampleRate));
+    const totalFrames = Math.max(1, framesForDuration(durationSec, spec.sampleRate));
 
-    const offline = new OfflineAudioContext(channels, totalFrames, sampleRate);
+    const offline = new OfflineAudioContext(spec.channels, totalFrames, spec.sampleRate);
     const masterGraph = buildMasterChain(offline, project.master);
     const offlineTracks = new Map<string, TrackGraphNodes>();
     const anySolo = project.tracks.some((t) => t.solo);
