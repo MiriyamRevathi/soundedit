@@ -13,6 +13,7 @@ import type {
   AudioTrack,
   BufferOwnershipMode,
   ClipScheduleWindow,
+  DisposeEngineOptions,
   EqBand,
   MasterSettings,
   MeterSnapshot,
@@ -965,6 +966,70 @@ export class SoundForgeAudioEngine {
     for (const node of nodes) {
       safeDisconnectNode(node);
     }
+  }
+
+  private disconnectMasterNodes(mg: MasterGraphNodes): void {
+    this.connectionManager.disconnectOwner('master');
+    const nodes: Array<{ disconnect?: () => void }> = [
+      mg.input,
+      ...mg.eqFilters,
+      mg.compressor,
+      mg.limiter,
+      mg.bypassDirect,
+      mg.processedGain,
+      mg.masterFader,
+      mg.splitter,
+      mg.analyserL,
+      mg.analyserR,
+      mg.spectrumAnalyser,
+    ];
+    for (const node of nodes) {
+      safeDisconnectNode(node);
+    }
+  }
+
+  async dispose(options: DisposeEngineOptions = {}): Promise<void> {
+    this.stop();
+    this.stopPreview();
+
+    for (const [id, graph] of this.trackGraphs.entries()) {
+      this.disconnectTrackNodes(id, graph);
+    }
+    this.trackGraphs.clear();
+
+    if (this.masterGraph) {
+      this.disconnectMasterNodes(this.masterGraph);
+      this.masterGraph = null;
+    }
+
+    this.connectionManager.clear();
+
+    if (options.clearBuffers !== false) {
+      this.bufferCache.clear();
+      this.bufferOwnership.clear();
+    }
+
+    if (options.clearErrorLog) {
+      this.clearErrorLog();
+    }
+
+    const activeCtx = this.ctx;
+    this.ctx = null;
+    this.currentProject = null;
+    this.lastScheduledBeat = -1;
+
+    if (activeCtx && activeCtx.state !== 'closed' && typeof activeCtx.close === 'function') {
+      try {
+        await activeCtx.close();
+      } catch (err) {
+        this.reportError(
+          'GRAPH_ERROR',
+          err instanceof Error ? err.message : 'Failed to close AudioContext during dispose'
+        );
+      }
+    }
+
+    this.setLifecycleState('disposed');
   }
 
   syncProjectGraph(project: ProjectData): void {

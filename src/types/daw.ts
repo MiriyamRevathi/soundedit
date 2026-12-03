@@ -312,6 +312,11 @@ export interface AudioNodeGraphStats {
   disconnectedCount: number;
 }
 
+export interface DisposeEngineOptions {
+  clearBuffers?: boolean;
+  clearErrorLog?: boolean;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

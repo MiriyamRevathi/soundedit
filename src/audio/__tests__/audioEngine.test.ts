@@ -378,3 +378,54 @@ describe('Safe node graph connection management (PR 007)', () => {
     assert.equal(safeDisconnectNode(null), false);
   });
 });
+
+describe('Engine teardown and resource disposal (PR 008)', () => {
+  it('closes AudioContext, clears caches, and supports clean re-initialization after dispose()', async () => {
+    let closedCount = 0;
+    const MockCtx = class extends (createMockAudioContextClass() as unknown as {
+      new (): AudioContext;
+    }) {
+      override async close(): Promise<void> {
+        closedCount++;
+        await super.close();
+      }
+    };
+
+    const originalWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      AudioContext: MockCtx,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+    };
+
+    try {
+      const engine = new SoundForgeAudioEngine();
+      engine.ensureContext();
+      engine.setCachedBuffer('p1', 'project', 'stem.wav', createMockBuffer());
+      assert.equal(engine.getLifecycleSnapshot().hasContext, true);
+      assert.equal(engine.getLifecycleSnapshot().cachedBufferCount, 1);
+
+      await engine.dispose();
+      assert.equal(closedCount, 1);
+      assert.equal(engine.getLifecycleState(), 'disposed');
+      assert.equal(engine.getLifecycleSnapshot().hasContext, false);
+      assert.equal(engine.getLifecycleSnapshot().cachedBufferCount, 0);
+
+      // Verify clean re-initialization after disposal
+      engine.ensureContext();
+      assert.equal(engine.getLifecycleState(), 'running');
+
+      // Verify clearBuffers: false preserves cached buffers across dispose()
+      engine.setCachedBuffer('p1', 'project', 'keep.wav', createMockBuffer());
+      await engine.dispose({ clearBuffers: false });
+      assert.equal(engine.getLifecycleSnapshot().cachedBufferCount, 1);
+      assert.equal(engine.getLifecycleState(), 'disposed');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
+      }
+    }
+  });
+});
