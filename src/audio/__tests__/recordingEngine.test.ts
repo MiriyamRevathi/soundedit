@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   InputMonitorController,
+  RecordingChunkAccumulator,
   assembleCompChannels,
   buildAudioCaptureConstraints,
   calculateRecordingPreRollOffset,
@@ -15,6 +16,7 @@ import {
   evaluatePunchGate,
   negotiateRecordingFormat,
   queryMicPermissionState,
+  recoverInterruptedRecordingChunks,
   resolveSelectedInputDeviceId,
   selectCompRegion,
   trimChannelDataToPunchWindow,
@@ -296,5 +298,37 @@ describe('Phase 4 recordingEngine — PR 037 take comping and alternate takes', 
 
     const wav = encodeFloatChannelsToWavBuffer(rendered, 44100, 16);
     assert.ok(wav.byteLength > 44);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 038 recording interruption recovery', () => {
+  it('recovers partial encoded chunks cleanly after device interruption', () => {
+    const acc = new RecordingChunkAccumulator('rec-1', 'audio/webm;codecs=opus', 48000);
+    acc.pushChunk(new Uint8Array([1, 2, 3]), 0.5);
+    acc.pushChunk(new Uint8Array([4, 5]), 1.25);
+    const snap = acc.markInterrupted('device-lost');
+
+    assert.equal(snap.interruptedReason, 'device-lost');
+    assert.equal(snap.chunkCount, 2);
+    assert.equal(snap.totalBytes, 5);
+    assert.equal(snap.elapsedSec, 1.25);
+
+    const result = acc.recover();
+    assert.equal(result.recovered, true);
+    assert.equal(result.mode, 'encoded-chunks');
+    assert.deepEqual(Array.from(result.payload), [1, 2, 3, 4, 5]);
+  });
+
+  it('falls back to valid RIFF WAV recovery from buffered PCM frames when encoded chunks are absent', () => {
+    const acc = new RecordingChunkAccumulator('rec-2', 'audio/webm', 44100);
+    acc.pushPcmFrameBlock(new Float32Array([0.1, -0.1, 0.2, -0.2]), 0.1);
+    acc.markInterrupted('stream-ended');
+
+    const result = acc.recover();
+    assert.equal(result.recovered, true);
+    assert.equal(result.mode, 'pcm-wav');
+    const header = String.fromCharCode(...result.payload.slice(0, 4));
+    assert.equal(header, 'RIFF');
+    assert.equal(recoverInterruptedRecordingChunks([new Uint8Array(0)]).byteLength, 0);
   });
 });
