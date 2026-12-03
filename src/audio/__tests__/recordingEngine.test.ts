@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   InputMonitorController,
   buildAudioCaptureConstraints,
+  calculateRecordingPreRollOffset,
   classifyMediaDeviceError,
+  computeCountInSchedule,
   computeMonitorGainLinear,
   createRecordingDeviceStatus,
   enumerateAudioInputDevices,
@@ -230,5 +232,31 @@ describe('Phase 4 recordingEngine — PR 035 punch-in and punch-out recording', 
       preRollSec: 0,
     });
     assert.deepEqual(Array.from(trimmed[0]), [2, 3, 4, 5]);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 036 count-in and metronome recording', () => {
+  it('computes bar/beat count-in duration across time signatures', () => {
+    assert.equal(calculateRecordingPreRollOffset(120, '4/4', 1), 2);
+    assert.equal(calculateRecordingPreRollOffset(120, [3, 4], 2), 3);
+    assert.equal(calculateRecordingPreRollOffset(120, '4/4', 0), 0);
+  });
+
+  it('builds metronome click schedule with downbeat accents', () => {
+    const schedule = computeCountInSchedule(120, '4/4', {
+      enabled: true,
+      bars: 2,
+      clickGain: 0.8,
+      accentDownbeat: true,
+    });
+    assert.equal(schedule.totalDurationSec, 4);
+    assert.equal(schedule.events.length, 8);
+    assert.equal(schedule.events[0].isDownbeat, true);
+    assert.equal(schedule.events[0].frequencyHz, 1200);
+    assert.equal(schedule.events[0].gain, 0.8);
+    assert.equal(schedule.events[1].isDownbeat, false);
+    assert.equal(schedule.events[1].frequencyHz, 880);
+    assert.equal(schedule.events[4].bar, 2);
+    assert.equal(schedule.events[4].timeSec, 2);
   });
 });

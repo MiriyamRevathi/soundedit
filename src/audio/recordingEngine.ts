@@ -1,5 +1,7 @@
 import type {
   AudioInputDeviceInfo,
+  CountInBeatEvent,
+  CountInConfig,
   InputMonitorConfig,
   MicPermissionState,
   MonitorLatencyHint,
@@ -489,4 +491,72 @@ export function trimChannelDataToPunchWindow(
   const startFrame = Math.min(totalFrames, Math.max(0, Math.round(relStartSec * sampleRate)));
   const endFrame = Math.min(totalFrames, Math.max(startFrame, Math.round(relEndSec * sampleRate)));
   return channels.map((ch) => ch.slice(startFrame, endFrame));
+}
+
+function parseTimeSignature(timeSignature: string | [number, number]): { beatsPerBar: number; denominator: number } {
+  if (Array.isArray(timeSignature)) {
+    const numRaw = timeSignature[0];
+    const denRaw = timeSignature[1];
+    return {
+      beatsPerBar: Number.isFinite(numRaw) && numRaw > 0 ? Math.min(16, Math.floor(numRaw)) : 4,
+      denominator: Number.isFinite(denRaw) && denRaw > 0 ? denRaw : 4,
+    };
+  }
+  const [numRaw, denRaw] = (timeSignature || '4/4').split('/').map((n) => Number(n));
+  return {
+    beatsPerBar: Number.isFinite(numRaw) && numRaw > 0 ? Math.min(16, Math.floor(numRaw)) : 4,
+    denominator: Number.isFinite(denRaw) && denRaw > 0 ? denRaw : 4,
+  };
+}
+
+/**
+ * Calculates total count-in pre-roll duration in seconds for BPM and time signature.
+ */
+export function calculateRecordingPreRollOffset(
+  bpm: number,
+  timeSignature: string | [number, number],
+  bars: number
+): number {
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? Math.max(20, Math.min(300, bpm)) : 120;
+  const safeBars = Number.isFinite(bars) && bars > 0 ? Math.min(8, Math.floor(bars)) : 0;
+  if (safeBars === 0) return 0;
+
+  const { beatsPerBar, denominator } = parseTimeSignature(timeSignature);
+  const beatDurationSec = (60 / safeBpm) * (4 / denominator);
+  return Math.round(safeBars * beatsPerBar * beatDurationSec * 1_000_000) / 1_000_000;
+}
+
+/**
+ * Generates deterministic metronome click events across the count-in lead-in bars.
+ */
+export function computeCountInSchedule(
+  bpm: number,
+  timeSignature: string | [number, number],
+  config: CountInConfig
+): { totalDurationSec: number; events: CountInBeatEvent[] } {
+  if (!config.enabled || config.bars <= 0) {
+    return { totalDurationSec: 0, events: [] };
+  }
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? Math.max(20, Math.min(300, bpm)) : 120;
+  const { beatsPerBar, denominator } = parseTimeSignature(timeSignature);
+  const beatDurationSec = (60 / safeBpm) * (4 / denominator);
+  const baseGain = Math.max(0, Math.min(1, Number.isFinite(config.clickGain) ? config.clickGain : 0.7));
+
+  const events: CountInBeatEvent[] = [];
+  for (let bar = 1; bar <= config.bars; bar++) {
+    for (let beat = 1; beat <= beatsPerBar; beat++) {
+      const idx = (bar - 1) * beatsPerBar + (beat - 1);
+      const isDownbeat = beat === 1;
+      events.push({
+        bar,
+        beat,
+        timeSec: Math.round(idx * beatDurationSec * 1_000_000) / 1_000_000,
+        isDownbeat,
+        frequencyHz: isDownbeat && config.accentDownbeat ? 1200 : 880,
+        gain: isDownbeat && config.accentDownbeat ? baseGain : Math.round(baseGain * 0.65 * 1000) / 1000,
+      });
+    }
+  }
+  const totalDurationSec = calculateRecordingPreRollOffset(safeBpm, timeSignature, config.bars);
+  return { totalDurationSec, events };
 }

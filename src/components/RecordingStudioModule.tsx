@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, Square, Pause, Play, Save, PlusCircle, Trash2, AlertCircle } from 'lucide-react';
 import type {
   AudioInputDeviceInfo,
+  CountInConfig,
   InputMonitorConfig,
   MicPermissionState,
   MonitorLatencyHint,
@@ -13,6 +14,7 @@ import { encodeAudioBufferToWav } from '../audio/wavEncoder';
 import {
   InputMonitorController,
   buildAudioCaptureConstraints,
+  calculateRecordingPreRollOffset,
   classifyMediaDeviceError,
   enumerateAudioInputDevices,
   negotiateRecordingFormat,
@@ -73,6 +75,12 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
     punchInSec: 4,
     punchOutSec: 12,
     preRollSec: 2,
+  });
+  const [countInConfig, setCountInConfig] = useState<CountInConfig>({
+    enabled: true,
+    bars: 1,
+    clickGain: 0.7,
+    accentDownbeat: true,
   });
   const [recordState, setRecordState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -544,6 +552,26 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
                     ? `Punch ${punchConfig.punchInSec}s–${punchConfig.punchOutSec}s`
                     : 'Punch Off'}
                 </button>
+                <select
+                  aria-label="Count-in bars"
+                  value={countInConfig.enabled ? countInConfig.bars : 0}
+                  onChange={(e) => {
+                    const bars = Number(e.target.value) as 0 | 1 | 2 | 4;
+                    setCountInConfig((prev) => ({
+                      ...prev,
+                      enabled: bars > 0,
+                      bars,
+                    }));
+                  }}
+                  className="bg-[#09090B] border border-[#2A2735] rounded-md px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#8B5CF6]"
+                >
+                  <option value={0}>Count-in Off</option>
+                  <option value={1}>
+                    Count-in 1 Bar ({calculateRecordingPreRollOffset(project.bpm, project.timeSignature, 1).toFixed(1)}s)
+                  </option>
+                  <option value={2}>Count-in 2 Bars</option>
+                  <option value={4}>Count-in 4 Bars</option>
+                </select>
               </div>
             </div>
           </div>
