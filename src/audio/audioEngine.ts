@@ -1,4 +1,5 @@
 import type {
+  AudioBufferMemoryStats,
   AudioCapabilityReport,
   AudioChannelLayout,
   AudioClip,
@@ -21,7 +22,14 @@ import type {
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
 
 const MAX_ERROR_LOG_ENTRIES = 50;
+export const DEFAULT_BUFFER_MEMORY_BUDGET_BYTES = 256 * 1024 * 1024;
 export const MIN_SAMPLE_RATE = 8000;
+
+export function estimateAudioBufferBytes(buffer: Pick<AudioBuffer, 'length' | 'numberOfChannels'>): number {
+  const frames = Number.isFinite(buffer.length) ? Math.max(0, buffer.length) : 0;
+  const channels = Number.isFinite(buffer.numberOfChannels) ? Math.max(0, buffer.numberOfChannels) : 0;
+  return frames * channels * 4;
+}
 export const MAX_SAMPLE_RATE = 192000;
 export const SUPPORTED_SAMPLE_RATES = [22050, 44100, 48000, 88200, 96000] as const;
 
@@ -510,6 +518,8 @@ export class SoundForgeAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private bufferOwnership = new Map<string, BufferOwnershipRecord>();
+  private bufferMemoryBudgetBytes = DEFAULT_BUFFER_MEMORY_BUDGET_BYTES;
+  private bufferEvictionCount = 0;
   private trackGraphs = new Map<string, TrackGraphNodes>();
   private masterGraph: MasterGraphNodes | null = null;
   private activeSources: AudioBufferSourceNode[] = [];
@@ -657,7 +667,77 @@ export class SoundForgeAudioEngine {
   }
 
   getCachedBuffer(projectId: string, sourceType: 'project' | 'library', fileName: string): AudioBuffer | undefined {
-    return this.bufferCache.get(this.getBufferKey(projectId, sourceType, fileName));
+    const key = this.getBufferKey(projectId, sourceType, fileName);
+    const buf = this.bufferCache.get(key);
+    if (buf) {
+      // Refresh LRU insertion order on cache hit.
+      this.bufferCache.delete(key);
+      this.bufferCache.set(key, buf);
+    }
+    return buf;
+  }
+
+  setBufferMemoryBudget(budgetBytes: number): void {
+    if (!Number.isFinite(budgetBytes) || budgetBytes <= 0) {
+      throw new AudioEngineError('BUDGET_EXCEEDED', 'Buffer memory budget must be a positive number of bytes');
+    }
+    this.bufferMemoryBudgetBytes = Math.floor(budgetBytes);
+    this.enforceBufferMemoryBudget();
+  }
+
+  getBufferMemoryStats(): AudioBufferMemoryStats {
+    let totalBytes = 0;
+    for (const [key, buf] of this.bufferCache.entries()) {
+      const rec = this.bufferOwnership.get(key);
+      totalBytes += rec ? rec.byteLength : estimateAudioBufferBytes(buf);
+    }
+    return {
+      totalBytes,
+      budgetBytes: this.bufferMemoryBudgetBytes,
+      bufferCount: this.bufferCache.size,
+      utilizationRatio: this.bufferMemoryBudgetBytes > 0 ? totalBytes / this.bufferMemoryBudgetBytes : 0,
+      evictionCount: this.bufferEvictionCount,
+    };
+  }
+
+  evictBuffer(key: string): boolean {
+    const removed = this.bufferCache.delete(key);
+    this.bufferOwnership.delete(key);
+    if (removed) {
+      this.bufferEvictionCount++;
+    }
+    return removed;
+  }
+
+  clearUnusedBuffers(activeKeys: ReadonlySet<string> = new Set()): number {
+    let removedCount = 0;
+    for (const key of Array.from(this.bufferCache.keys())) {
+      if (!activeKeys.has(key) && this.evictBuffer(key)) {
+        removedCount++;
+      }
+    }
+    return removedCount;
+  }
+
+  private enforceBufferMemoryBudget(protectedKey?: string): void {
+    let stats = this.getBufferMemoryStats();
+    if (stats.totalBytes <= this.bufferMemoryBudgetBytes) return;
+
+    for (const key of Array.from(this.bufferCache.keys())) {
+      if (stats.totalBytes <= this.bufferMemoryBudgetBytes) break;
+      if (key === protectedKey) continue;
+      this.evictBuffer(key);
+      stats = this.getBufferMemoryStats();
+    }
+
+    if (stats.totalBytes > this.bufferMemoryBudgetBytes) {
+      this.reportError('BUDGET_EXCEEDED', 'Audio buffer cache exceeds configured memory budget', {
+        context: {
+          totalBytes: stats.totalBytes,
+          budgetBytes: this.bufferMemoryBudgetBytes,
+        },
+      });
+    }
   }
 
   setCachedBuffer(
@@ -668,13 +748,18 @@ export class SoundForgeAudioEngine {
     ownership: { owner?: AudioResourceOwner; mode?: BufferOwnershipMode } = {}
   ): void {
     const key = this.getBufferKey(projectId, sourceType, fileName);
+    const byteLength = estimateAudioBufferBytes(buffer);
+    if (this.bufferCache.has(key)) {
+      this.bufferCache.delete(key);
+    }
     this.bufferCache.set(key, buffer);
     this.bufferOwnership.set(key, {
       key,
       owner: ownership.owner ?? 'engine',
       mode: ownership.mode ?? 'owned',
-      byteLength: buffer.length * buffer.numberOfChannels * 4,
+      byteLength,
     });
+    this.enforceBufferMemoryBudget(key);
   }
 
   async loadBuffer(projectId: string, sourceType: 'project' | 'library', fileName: string): Promise<AudioBuffer> {
