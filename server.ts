@@ -4,7 +4,12 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
-import { CURRENT_PROJECT_SCHEMA_VERSION, stampProjectSchemaVersion } from './src/services/projectSchema';
+import {
+  CURRENT_PROJECT_SCHEMA_VERSION,
+  migrateProjectData,
+  stampProjectSchemaVersion,
+  validateProjectPayload,
+} from './src/services/projectSchema';
 
 const execFileAsync = promisify(execFile);
 
@@ -750,7 +755,12 @@ async function startServer() {
         }
       }
 
-      res.json({ project: { ...parsed, id }, recoveredFromBackup });
+      const migrated = migrateProjectData({ ...parsed, id });
+      res.json({
+        project: migrated.project,
+        recoveredFromBackup,
+        migratedFromVersion: migrated.migrated ? migrated.fromVersion : null,
+      });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -766,8 +776,9 @@ async function startServer() {
         return;
       }
       const payload = req.body;
-      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tracks)) {
-        res.status(400).json({ error: 'Invalid project payload: tracks array required' });
+      const validation = validateProjectPayload(payload);
+      if (!validation.valid) {
+        res.status(400).json({ error: validation.errors[0] || 'Invalid project payload' });
         return;
       }
 
@@ -779,8 +790,9 @@ async function startServer() {
         fs.copyFileSync(jsonPath, backupPath);
       }
 
+      const migrated = migrateProjectData({ ...(payload as Record<string, unknown>), id });
       const updated = stampProjectSchemaVersion({
-        ...payload,
+        ...migrated.project,
         id,
         schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
         updatedAt: new Date().toISOString(),

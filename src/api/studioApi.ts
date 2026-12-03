@@ -5,7 +5,7 @@ import type {
   ProjectSummary,
   ServerCapabilities,
 } from '../types/daw';
-import { stampProjectSchemaVersion } from '../services/projectSchema';
+import { migrateProjectData, stampProjectSchemaVersion, validateProjectPayload } from '../services/projectSchema';
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -33,7 +33,14 @@ export const studioApi = {
   },
 
   async getProject(id: string): Promise<{ project: ProjectData; recoveredFromBackup: boolean }> {
-    return jsonRequest(`/api/projects/${encodeURIComponent(id)}`);
+    const data = await jsonRequest<{ project: Record<string, unknown>; recoveredFromBackup: boolean }>(
+      `/api/projects/${encodeURIComponent(id)}`
+    );
+    const migrated = migrateProjectData(data.project);
+    return {
+      project: migrated.project,
+      recoveredFromBackup: Boolean(data.recoveredFromBackup),
+    };
   },
 
   async createProject(payload: {
@@ -51,6 +58,10 @@ export const studioApi = {
   },
 
   async saveProject(project: ProjectData): Promise<ProjectData> {
+    const validation = validateProjectPayload(project);
+    if (!validation.valid) {
+      throw new Error(validation.errors[0] || 'Invalid project payload');
+    }
     const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
     const data = await jsonRequest<{ project: ProjectData }>(
       `/api/projects/${encodeURIComponent(project.id)}`,
