@@ -867,3 +867,18 @@ export interface NormalizationReport {
   measuredAfterDb: number;
 }
 
+export interface NoiseGateSettings {
+  thresholdDb: number;
+  reductionDb: number;
+  attackMs: number;
+  holdMs: number;
+  releaseMs: number;
+  hysteresisDb: number;
+}
+
+export interface NoiseGateReport {
+  pcm: PcmAudioData;
+  attenuatedFrames: number;
+  gateTransitions: number;
+}
+

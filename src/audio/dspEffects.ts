@@ -12,6 +12,8 @@ import type {
   DspPreviewResult,
   DspSelectionWindow,
   FadeCurveType,
+  NoiseGateReport,
+  NoiseGateSettings,
   NormalizationMode,
   NormalizationOptions,
   NormalizationReport,
@@ -567,6 +569,19 @@ export function previewDspOperation(
   } else if (opId === 'de-click') {
     const sensitivity = Number(sanitized.sensitivity ?? 0.45);
     out.channels = deClickRegionPcm(out, sensitivity, selection).pcm.channels;
+  } else if (opId === 'noise-gate') {
+    out.channels = applyNoiseGatePcm(
+      out,
+      {
+        thresholdDb: Number(sanitized.thresholdDb ?? -42),
+        reductionDb: Number(sanitized.reductionDb ?? -20),
+        attackMs: 4,
+        holdMs: Number(sanitized.holdMs ?? 40),
+        releaseMs: 60,
+        hysteresisDb: 4,
+      },
+      selection
+    ).pcm.channels;
   }
 
   return {
@@ -879,5 +894,95 @@ export function normalizePcm(
     peakLimited,
     measuredBeforeDb: Math.round(beforeDb * 100) / 100,
     measuredAfterDb: afterDb,
+  };
+}
+
+/**
+ * Applies a multi-channel linked noise gate with dual-threshold hysteresis,
+ * hold time, and smooth attack/release gain envelopes to eliminate chatter artifacts.
+ */
+export function applyNoiseGatePcm(
+  source: PcmAudioData,
+  settings: Partial<NoiseGateSettings> = {},
+  selection: DspSelectionWindow | null = null
+): NoiseGateReport {
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const sampleRate = out.sampleRate || 44100;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, sampleRate, selection);
+  if (endFrame <= startFrame || out.channels.length === 0) {
+    return { pcm: out, attenuatedFrames: 0, gateTransitions: 0 };
+  }
+
+  const thresholdDb = Number.isFinite(settings.thresholdDb) ? (settings.thresholdDb as number) : -42;
+  const hysteresisDb = Math.max(0, Number.isFinite(settings.hysteresisDb) ? (settings.hysteresisDb as number) : 4);
+  const reductionDb = Math.min(0, Number.isFinite(settings.reductionDb) ? (settings.reductionDb as number) : -20);
+  const attackMs = Math.max(0.2, Number.isFinite(settings.attackMs) ? (settings.attackMs as number) : 4);
+  const holdMs = Math.max(0, Number.isFinite(settings.holdMs) ? (settings.holdMs as number) : 40);
+  const releaseMs = Math.max(1, Number.isFinite(settings.releaseMs) ? (settings.releaseMs as number) : 60);
+
+  const openThreshLin = Math.pow(10, thresholdDb / 20);
+  const closeThreshLin = Math.pow(10, (thresholdDb - hysteresisDb) / 20);
+  const floorGain = Math.pow(10, reductionDb / 20);
+  const holdFramesTotal = Math.round((holdMs / 1000) * sampleRate);
+  const attackCoeff = Math.exp(-1 / Math.max(1, (attackMs / 1000) * sampleRate));
+  const releaseCoeff = Math.exp(-1 / Math.max(1, (releaseMs / 1000) * sampleRate));
+  const envWindow = Math.max(16, Math.round(sampleRate * 0.005));
+
+  let gateOpen = false;
+  let holdRemaining = 0;
+  let currentGain = floorGain;
+  let attenuatedFrames = 0;
+  let gateTransitions = 0;
+  let rmsSumSq = 0;
+  const detectorRing = new Float32Array(envWindow);
+  let ringIdx = 0;
+
+  for (let i = startFrame; i < endFrame; i++) {
+    let linkedPeak = 0;
+    for (let ch = 0; ch < out.channels.length; ch++) {
+      const a = Math.abs(out.channels[ch][i] ?? 0);
+      if (Number.isFinite(a) && a > linkedPeak) linkedPeak = a;
+    }
+
+    const oldSq = detectorRing[ringIdx];
+    const newSq = linkedPeak * linkedPeak;
+    detectorRing[ringIdx] = newSq;
+    ringIdx = (ringIdx + 1) % envWindow;
+    rmsSumSq = Math.max(0, rmsSumSq - oldSq + newSq);
+    const activeWindow = Math.min(i - startFrame + 1, envWindow);
+    const env = Math.sqrt(rmsSumSq / activeWindow);
+
+    if (!gateOpen) {
+      if (env >= openThreshLin) {
+        gateOpen = true;
+        holdRemaining = holdFramesTotal;
+        gateTransitions++;
+      }
+    } else {
+      if (env >= closeThreshLin) {
+        holdRemaining = holdFramesTotal;
+      } else if (holdRemaining > 0) {
+        holdRemaining--;
+      } else {
+        gateOpen = false;
+        gateTransitions++;
+      }
+    }
+
+    const targetGain = gateOpen ? 1 : floorGain;
+    const coeff = targetGain > currentGain ? attackCoeff : releaseCoeff;
+    currentGain = coeff * currentGain + (1 - coeff) * targetGain;
+
+    if (currentGain < 0.99) attenuatedFrames++;
+    for (let ch = 0; ch < out.channels.length; ch++) {
+      out.channels[ch][i] *= currentGain;
+    }
+  }
+
+  return {
+    pcm: out,
+    attenuatedFrames,
+    gateTransitions,
   };
 }

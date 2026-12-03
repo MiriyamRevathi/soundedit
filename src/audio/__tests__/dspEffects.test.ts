@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DSP_OPERATION_REGISTRY,
   applyFadePcm,
+  applyNoiseGatePcm,
   commitPreviewToPcm,
   crossfadePcmBuffers,
   deClickRegionPcm,
@@ -133,5 +134,27 @@ describe('Phase 5 dspEffects — PR 045 peak and loudness normalization modes', 
 
     const ceilingProtected = normalizePcm(src, { mode: 'lufs', targetDb: -1, maxPeakCeilingDb: -0.5 });
     assert.equal(ceilingProtected.peakLimited, true);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 046 noise gate hysteresis and hold handling', () => {
+  it('attenuates below-threshold noise while holding open during brief dips', () => {
+    const sr = 1000;
+    const data = new Float32Array(300);
+    for (let i = 0; i < 60; i++) data[i] = 0.002; // quiet noise floor (-54dB)
+    for (let i = 60; i < 180; i++) data[i] = 0.5; // loud voice (-6dB)
+    for (let i = 180; i < 200; i++) data[i] = 0.015; // brief 20ms dip
+    for (let i = 200; i < 230; i++) data[i] = 0.5; // phrase tail
+    for (let i = 230; i < 300; i++) data[i] = 0.002; // trailing noise floor
+
+    const gated = applyNoiseGatePcm(
+      { sampleRate: sr, channels: [data] },
+      { thresholdDb: -30, hysteresisDb: 6, reductionDb: -24, attackMs: 2, holdMs: 35, releaseMs: 20 }
+    );
+
+    assert.ok(gated.attenuatedFrames > 50);
+    assert.ok(Math.abs(gated.pcm.channels[0][10]) < 0.001);
+    assert.ok(Math.abs(gated.pcm.channels[0][120]) > 0.45);
+    assert.ok(Math.abs(gated.pcm.channels[0][295]) < 0.001);
   });
 });
