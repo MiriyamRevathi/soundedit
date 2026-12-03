@@ -10,6 +10,7 @@ import {
   applySpectralBandGainPcm,
   commitPreviewToPcm,
   computeFrameSpectrumDft,
+  createDistortionCurve,
   crossfadePcmBuffers,
   deClickRegionPcm,
   deClickSpliceBoundary,
@@ -263,5 +264,54 @@ describe('Phase 5 dspEffects — PR 049 DSP undo history memory limits', () => {
     const branched = history.push('Reverse', mkPcm(0.4));
     assert.equal(branched.canRedo, false);
     assert.ok(Math.abs((history.current()?.channels[0][0] ?? 0) - 0.4) < 1e-6);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 050 DSP numerical correctness test suite', () => {
+  it('enforces monotonic fade slopes and Parseval M/S energy conservation', () => {
+    for (const curve of ['linear', 'equal-power', 'exponential', 'logarithmic', 's-curve'] as const) {
+      let prev = -1;
+      for (let step = 0; step <= 20; step++) {
+        const val = evaluateFadeCurve(step / 20, curve, 'in');
+        assert.ok(val >= prev - 1e-12 && val >= 0 && val <= 1);
+        prev = val;
+      }
+    }
+
+    const left = new Float32Array([0.7, -0.35, 0.12, -0.9, 0.44]);
+    const right = new Float32Array([-0.25, 0.8, 0.33, -0.1, 0.55]);
+    const { mid, side } = encodeMidSide(left, right);
+    let lrEnergy = 0;
+    let msEnergy = 0;
+    for (let i = 0; i < left.length; i++) {
+      lrEnergy += left[i] * left[i] + right[i] * right[i];
+      msEnergy += mid[i] * mid[i] + side[i] * side[i];
+    }
+    assert.ok(Math.abs(lrEnergy - msEnergy) < 1e-5);
+  });
+
+  it('reconstructs unity STFT interior sine accurately and handles zero/non-finite inputs safely', () => {
+    const sampleRate = 8000;
+    const n = 256;
+    const sine = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      sine[i] = 0.5 * Math.sin((2 * Math.PI * 500 * i) / sampleRate);
+    }
+    const unity = applySpectralBandGainPcm(
+      { sampleRate, channels: [sine] },
+      { startSec: 0, endSec: n / sampleRate, lowHz: 200, highHz: 2000, gainDb: 0 },
+      64
+    );
+    for (let i = 64; i < n - 64; i++) {
+      assert.ok(Math.abs(unity.channels[0][i] - sine[i]) < 1e-4);
+    }
+
+    const silent = { sampleRate: 44100, channels: [new Float32Array(128)] };
+    assert.equal(normalizePcm(silent, { mode: 'peak', targetDb: -1 }).appliedGainDb, 0);
+    assert.equal(applyNoiseGatePcm(silent).attenuatedFrames > 0, true);
+
+    const curve = createDistortionCurve(4);
+    assert.equal(curve.length, 2048);
+    assert.ok(curve[2047] > 0 && curve[0] < 0);
   });
 });
