@@ -1,0 +1,399 @@
+export type WorkspaceModule =
+  | 'dashboard'
+  | 'timeline'
+  | 'recorder'
+  | 'waveform'
+  | 'mixer'
+  | 'synth'
+  | 'beats'
+  | 'analysis'
+  | 'mastering'
+  | 'export';
+
+export interface EqBand {
+  id: string;
+  label: string;
+  type: BiquadFilterType;
+  frequency: number;
+  gain: number;
+  q: number;
+  enabled: boolean;
+}
+
+export interface TrackEffects {
+  gainDb: number;
+  highPassEnabled: boolean;
+  highPassHz: number;
+  lowPassEnabled: boolean;
+  lowPassHz: number;
+  compressor: {
+    enabled: boolean;
+    threshold: number;
+    ratio: number;
+    attack: number;
+    release: number;
+    knee: number;
+  };
+  distortion: {
+    enabled: boolean;
+    drive: number;
+    mix: number;
+  };
+  delay: {
+    enabled: boolean;
+    time: number;
+    feedback: number;
+    mix: number;
+  };
+  echo: {
+    enabled: boolean;
+    time: number;
+    feedback: number;
+    dampingHz: number;
+    mix: number;
+  };
+  reverb: {
+    enabled: boolean;
+    decay: number;
+    roomSize: 'room' | 'plate' | 'hall';
+    mix: number;
+  };
+  noiseGate: {
+    enabled: boolean;
+    thresholdDb: number;
+    reductionDb: number;
+  };
+}
+
+export interface AudioClip {
+  id: string;
+  name: string;
+  fileName: string;
+  sourceType: 'project' | 'library';
+  startTime: number;
+  offset: number;
+  duration: number;
+  sourceDuration: number;
+  fadeIn: number;
+  fadeOut: number;
+  gain: number;
+  color: string;
+}
+
+export interface TrackGroup {
+  id: string;
+  name: string;
+  color: string;
+  volume: number;
+  muted: boolean;
+}
+
+export interface AudioTrack {
+  id: string;
+  name: string;
+  color: string;
+  volume: number;
+  pan: number;
+  muted: boolean;
+  solo: boolean;
+  armed: boolean;
+  groupId: string | null;
+  eq: EqBand[];
+  effects: TrackEffects;
+  clips: AudioClip[];
+}
+
+export interface SynthSettings {
+  waveform: OscillatorType;
+  subWaveform: OscillatorType;
+  subMix: number;
+  detune: number;
+  octave: number;
+  cutoff: number;
+  resonance: number;
+  attack: number;
+  decay: number;
+  sustain: number;
+  release: number;
+  gain: number;
+}
+
+export interface MidiNote {
+  id: string;
+  pitch: number;
+  startBeat: number;
+  durationBeats: number;
+  velocity: number;
+}
+
+export type DrumLaneKey =
+  | 'kick'
+  | 'snare'
+  | 'closedHat'
+  | 'openHat'
+  | 'clap'
+  | 'rim'
+  | 'tom'
+  | 'perc';
+
+export interface DrumPattern {
+  id: string;
+  name: string;
+  steps: number;
+  swing: number;
+  lanes: Record<DrumLaneKey, number[]>;
+  volumes: Record<DrumLaneKey, number>;
+}
+
+export interface MasterSettings {
+  volume: number;
+  bypass: boolean;
+  eq: EqBand[];
+  compressor: {
+    enabled: boolean;
+    threshold: number;
+    ratio: number;
+    attack: number;
+    release: number;
+  };
+  limiter: {
+    enabled: boolean;
+    ceilingDb: number;
+    release: number;
+  };
+}
+
+export interface ProjectData {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+  bpm: number;
+  timeSignature: [number, number];
+  sampleRate: number;
+  loopEnabled: boolean;
+  loopStart: number;
+  loopEnd: number;
+  tracks: AudioTrack[];
+  groups: TrackGroup[];
+  master: MasterSettings;
+  synth: SynthSettings;
+  midiNotes: MidiNote[];
+  drumPatterns: DrumPattern[];
+  activeDrumPatternId: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  description: string;
+  bpm: number;
+  trackCount: number;
+  clipCount: number;
+  updatedAt: string;
+  createdAt: string;
+  hasBackup: boolean;
+}
+
+export interface LibraryAsset {
+  id: string;
+  name: string;
+  fileName: string;
+  category: string;
+  duration: number;
+  sampleRate: number;
+  channels: number;
+  sizeBytes: number;
+}
+
+export interface ExportRecord {
+  fileName: string;
+  format: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface ServerCapabilities {
+  ffmpeg: boolean;
+  python3: boolean;
+  supportedFormats: string[];
+  storageRoot: string;
+}
+
+export interface MeterSnapshot {
+  tracks: Record<string, { peak: number; rms: number }>;
+  masterLeft: { peak: number; rms: number };
+  masterRight: { peak: number; rms: number };
+  spectrum: Float32Array;
+}
+
+export const TRACK_COLORS = [
+  '#A78BFA',
+  '#F472B6',
+  '#C084FC',
+  '#E879F9',
+  '#FDA4AF',
+  '#DDD6FE',
+] as const;
+
+export function createDefaultEq(): EqBand[] {
+  return [
+    { id: 'low-shelf', label: 'Low', type: 'lowshelf', frequency: 80, gain: 0, q: 0.7, enabled: true },
+    { id: 'low-mid', label: 'Low-Mid', type: 'peaking', frequency: 250, gain: 0, q: 1.1, enabled: true },
+    { id: 'mid', label: 'Mid', type: 'peaking', frequency: 1000, gain: 0, q: 1.0, enabled: true },
+    { id: 'high-mid', label: 'High-Mid', type: 'peaking', frequency: 4000, gain: 0, q: 1.2, enabled: true },
+    { id: 'high-shelf', label: 'Air', type: 'highshelf', frequency: 11000, gain: 0, q: 0.7, enabled: true },
+  ];
+}
+
+export function createDefaultEffects(): TrackEffects {
+  return {
+    gainDb: 0,
+    highPassEnabled: false,
+    highPassHz: 60,
+    lowPassEnabled: false,
+    lowPassHz: 18000,
+    compressor: {
+      enabled: false,
+      threshold: -18,
+      ratio: 3.5,
+      attack: 0.01,
+      release: 0.18,
+      knee: 12,
+    },
+    distortion: {
+      enabled: false,
+      drive: 18,
+      mix: 0.35,
+    },
+    delay: {
+      enabled: false,
+      time: 0.25,
+      feedback: 0.35,
+      mix: 0.28,
+    },
+    echo: {
+      enabled: false,
+      time: 0.42,
+      feedback: 0.48,
+      dampingHz: 3200,
+      mix: 0.32,
+    },
+    reverb: {
+      enabled: false,
+      decay: 2.2,
+      roomSize: 'plate',
+      mix: 0.25,
+    },
+    noiseGate: {
+      enabled: false,
+      thresholdDb: -45,
+      reductionDb: -24,
+    },
+  };
+}
+
+export function createDefaultSynth(): SynthSettings {
+  return {
+    waveform: 'sawtooth',
+    subWaveform: 'sine',
+    subMix: 0.35,
+    detune: 9,
+    octave: 0,
+    cutoff: 2600,
+    resonance: 2.4,
+    attack: 0.015,
+    decay: 0.24,
+    sustain: 0.62,
+    release: 0.42,
+    gain: 0.65,
+  };
+}
+
+export function createDefaultMaster(): MasterSettings {
+  return {
+    volume: 0.92,
+    bypass: false,
+    eq: createDefaultEq(),
+    compressor: {
+      enabled: true,
+      threshold: -14,
+      ratio: 2.2,
+      attack: 0.015,
+      release: 0.2,
+    },
+    limiter: {
+      enabled: true,
+      ceilingDb: -0.5,
+      release: 0.08,
+    },
+  };
+}
+
+export function createDefaultDrumPatterns(): DrumPattern[] {
+  const empty16 = () => new Array<number>(16).fill(0);
+  const volumes: Record<DrumLaneKey, number> = {
+    kick: 0.95,
+    snare: 0.85,
+    closedHat: 0.65,
+    openHat: 0.6,
+    clap: 0.78,
+    rim: 0.6,
+    tom: 0.72,
+    perc: 0.65,
+  };
+  return [
+    {
+      id: 'pat-a',
+      name: 'Pattern A · Velvet Groove',
+      steps: 16,
+      swing: 0.08,
+      lanes: {
+        kick: [1, 0, 0, 0, 0, 0, 0.8, 0, 1, 0, 0.6, 0, 0, 0, 0.7, 0],
+        snare: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0.45],
+        closedHat: [0.7, 0.4, 0.8, 0.4, 0.7, 0.4, 0.85, 0.4, 0.7, 0.4, 0.8, 0.4, 0.7, 0.4, 0.8, 0.5],
+        openHat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.75, 0],
+        clap: [0, 0, 0, 0, 0.85, 0, 0, 0, 0, 0, 0, 0, 0.9, 0, 0, 0],
+        rim: [0, 0, 0.5, 0, 0, 0, 0, 0.4, 0, 0, 0.5, 0, 0, 0, 0, 0],
+        tom: empty16(),
+        perc: [0, 0, 0, 0.55, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.6, 0, 0],
+      },
+      volumes: { ...volumes },
+    },
+    {
+      id: 'pat-b',
+      name: 'Pattern B · Driving Four',
+      steps: 16,
+      swing: 0.04,
+      lanes: {
+        kick: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+        snare: [0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0, 0, 0.9, 0, 0, 0],
+        closedHat: [0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.9, 0.6],
+        openHat: [0, 0, 0.7, 0, 0, 0, 0.7, 0, 0, 0, 0.7, 0, 0, 0, 0.7, 0],
+        clap: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+        rim: empty16(),
+        tom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.7, 0.85, 0.95],
+        perc: [0, 0.45, 0, 0, 0, 0.45, 0, 0, 0, 0.45, 0, 0, 0, 0.45, 0, 0],
+      },
+      volumes: { ...volumes },
+    },
+    {
+      id: 'pat-c',
+      name: 'Pattern C · Breakbeat Fill',
+      steps: 16,
+      swing: 0.14,
+      lanes: {
+        kick: [1, 0, 0, 0.7, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0.75, 0, 0],
+        snare: [0, 0, 0, 0, 1, 0, 0, 0.5, 0, 0.4, 0, 0, 1, 0, 0.6, 0.8],
+        closedHat: [0.8, 0, 0.6, 0.4, 0.8, 0, 0.6, 0.5, 0.8, 0, 0.6, 0.4, 0.8, 0.5, 0.7, 0.6],
+        openHat: [0, 0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        clap: empty16(),
+        rim: [0, 0, 0.65, 0, 0, 0, 0, 0, 0, 0.65, 0, 0, 0, 0, 0, 0],
+        tom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.7, 0, 0, 0.8, 0.9],
+        perc: empty16(),
+      },
+      volumes: { ...volumes },
+    },
+  ];
+}
