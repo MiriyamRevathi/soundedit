@@ -16,8 +16,10 @@ import {
   deleteClipFromTracks,
   detectAdjacentClipOverlap,
   duplicateClipInTracks,
+  getGridStepSeconds,
   MIN_CLIP_DURATION_SEC,
   resetClipNonDestructiveEdits,
+  snapSecondsToMusicalGrid,
   splitClipInTracks,
   updateClipInTracks,
 } from '../timelineDomain';
@@ -150,5 +152,19 @@ describe('Crossfade clip boundaries (PR 024)', () => {
     const overlap = detectAdjacentClipOverlap(res.clips[0], res.clips[1]);
     assert.ok(overlap);
     assert.equal(overlap.overlapSec, 0.4);
+  });
+});
+
+describe('Tempo-aware musical grid snapping (PR 025)', () => {
+  it('computes division step sizes and snaps seconds across meters and triplet grids', () => {
+    assert.equal(getGridStepSeconds(120, [4, 4], '1/4'), 0.5);
+    assert.equal(getGridStepSeconds(120, [4, 4], '1/8'), 0.25);
+    assert.equal(getGridStepSeconds(120, [4, 4], '1/16'), 0.125);
+    assert.equal(getGridStepSeconds(120, [3, 4], '1/1'), 1.5);
+    assert.ok(Math.abs(getGridStepSeconds(120, [4, 4], 'triplet-8') - 1 / 6) < 1e-9);
+
+    assert.equal(snapSecondsToMusicalGrid(0.38, 120, [4, 4], '1/8', true), 0.5);
+    assert.equal(snapSecondsToMusicalGrid(0.38, 120, [4, 4], '1/8', false), 0.38);
+    assert.equal(snapSecondsToMusicalGrid(-1, 120, [4, 4], '1/4', true), 0);
   });
 });

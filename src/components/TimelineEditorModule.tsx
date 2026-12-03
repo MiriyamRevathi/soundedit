@@ -16,6 +16,8 @@ import {
   computeClipMovePatch,
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
+  getGridStepSeconds,
+  snapSecondsToMusicalGrid,
 } from '../audio/timelineDomain';
 
 interface TimelineEditorModuleProps {
@@ -155,8 +157,9 @@ export const TimelineEditorModule: React.FC<TimelineEditorModuleProps> = ({
   } | null>(null);
 
   const beatSec = 60 / Math.max(40, project.bpm);
-  const snapStep = beatSec / 2; // 8th-note snap
-  const snapValue = (sec: number) => (snapToGrid ? Math.round(sec / snapStep) * snapStep : sec);
+  const snapStep = getGridStepSeconds(project.bpm, project.timeSignature, '1/8');
+  const snapValue = (sec: number) =>
+    snapSecondsToMusicalGrid(sec, project.bpm, project.timeSignature, '1/8', snapToGrid);
 
   const maxClipEnd = project.tracks.reduce(
     (max, t) => t.clips.reduce((m, c) => Math.max(m, c.startTime + c.duration), max),
