@@ -1,6 +1,7 @@
 import type {
   ExportRecord,
   LibraryAsset,
+  MediaAssetIndex,
   ProjectData,
   ProjectSummary,
   ServerCapabilities,
@@ -104,6 +105,14 @@ export const studioApi = {
     assets: { fileName: string; sizeBytes: number; modifiedAt: string }[];
   }> {
     return jsonRequest(`/api/projects/${encodeURIComponent(id)}/files`);
+  },
+
+  async getProjectMediaIndex(id: string, rebuild = false): Promise<MediaAssetIndex> {
+    const qs = rebuild ? '?rebuild=true' : '';
+    const data = await jsonRequest<{ index: MediaAssetIndex }>(
+      `/api/projects/${encodeURIComponent(id)}/media-index${qs}`
+    );
+    return data.index;
   },
 
   async uploadProjectAudio(

@@ -13,8 +13,11 @@ import {
 } from '../projectSchema';
 import {
   atomicSaveProjectFiles,
+  buildProjectMediaIndex,
   loadProjectWithRecovery,
+  readOrBuildProjectMediaIndex,
   resolveSafeStoragePath,
+  upsertMediaIndexEntry,
 } from '../projectStorageFs';
 
 describe('SoundForge project schema versioning (PR 011)', () => {
@@ -98,6 +101,59 @@ describe('Atomic project save and backup recovery (PR 013)', () => {
       const cleanReload = loadProjectWithRecovery(tmpDir, 'demo');
       assert.equal(cleanReload.recoveredFromBackup, false);
       assert.throws(() => resolveSafeStoragePath(tmpDir, '..', 'escape.json'), /escapes/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+function createMinimalWavBuffer(sampleRate = 44100, channels = 2, frames = 44100): Buffer {
+  const blockAlign = channels * 2;
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = frames * blockAlign;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(channels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(byteRate, 28);
+  buf.writeUInt16LE(blockAlign, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+describe('Media asset metadata index (PR 014)', () => {
+  it('builds and upserts media-index.json with WAV metadata', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr014-'));
+    try {
+      const audioDir = path.join(tmpDir, 'audio');
+      fs.mkdirSync(audioDir, { recursive: true });
+      fs.writeFileSync(path.join(audioDir, 'kick.wav'), createMinimalWavBuffer(48000, 1, 24000));
+
+      const built = buildProjectMediaIndex(tmpDir, 'demo');
+      assert.equal(built.entries.length, 1);
+      assert.equal(built.entries[0].fileName, 'kick.wav');
+      assert.equal(built.entries[0].sampleRate, 48000);
+      assert.equal(built.entries[0].channels, 1);
+      assert.equal(built.entries[0].duration, 0.5);
+
+      const updated = upsertMediaIndexEntry(tmpDir, 'demo', {
+        fileName: 'snare.wav',
+        ext: '.wav',
+        sizeBytes: 1024,
+        duration: 0.25,
+        sampleRate: 44100,
+        channels: 2,
+        indexedAt: new Date().toISOString(),
+      });
+      assert.equal(updated.entries.length, 2);
+      assert.equal(readOrBuildProjectMediaIndex(tmpDir, 'demo').entries[1].fileName, 'snare.wav');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
