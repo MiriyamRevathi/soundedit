@@ -9,8 +9,10 @@ import {
   detectProjectSchemaVersion,
   findMissingProjectMedia,
   isCurrentSchemaVersion,
+  MAX_PROJECT_AUDIO_UPLOAD_BYTES,
   migrateProjectData,
   stampProjectSchemaVersion,
+  validateAudioUpload,
   validateProjectPayload,
 } from '../projectSchema';
 import {
@@ -301,5 +303,33 @@ describe('Project snapshots and restore points (PR 017)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Media import validation and size limits (PR 018)', () => {
+  it('validates allowed audio headers and rejects spoofed, oversized, or unsupported uploads', () => {
+    const wav = createMinimalWavBuffer(44100, 2, 100);
+    assert.equal(validateAudioUpload('stem.wav', wav.length, wav.subarray(0, 16)).valid, true);
+
+    const flacHeader = Buffer.from('fLaC\x00\x00\x00\x22\x10\x00\x10\x00');
+    assert.equal(validateAudioUpload('lossless.flac', 2048, flacHeader).valid, true);
+
+    // Spoofed HTML payload claiming to be .wav
+    const htmlPayload = Buffer.from('<html><body>not audio</body></html>');
+    const spoofed = validateAudioUpload('evil.wav', htmlPayload.length, htmlPayload.subarray(0, 16));
+    assert.equal(spoofed.valid, false);
+    assert.match(spoofed.error ?? '', /Invalid WAV/i);
+
+    // Unsupported extension
+    assert.equal(validateAudioUpload('script.exe', 1024, wav.subarray(0, 16)).valid, false);
+
+    // Oversized payload
+    const oversized = validateAudioUpload(
+      'huge.wav',
+      MAX_PROJECT_AUDIO_UPLOAD_BYTES + 1,
+      wav.subarray(0, 16)
+    );
+    assert.equal(oversized.valid, false);
+    assert.match(oversized.error ?? '', /exceeds limit/i);
   });
 });
