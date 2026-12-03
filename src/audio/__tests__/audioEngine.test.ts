@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { SoundForgeAudioEngine } from '../audioEngine';
+import { detectAudioCapabilities, SoundForgeAudioEngine } from '../audioEngine';
 
 function createMockAudioContextClass(sampleRate = 44100, initialState: AudioContextState = 'running') {
   return class MockAudioContext {
@@ -98,5 +98,54 @@ describe('SoundForgeAudioEngine lifecycle & ownership contracts (PR 001)', () =>
       byteLength: 512 * 2 * 4,
     });
     assert.equal(engine.getLifecycleSnapshot().cachedBufferCount, 1);
+  });
+});
+
+describe('AudioContext capability detection and fallback states (PR 002)', () => {
+  it('reports realtime mode when AudioContext and mediaDevices exist', () => {
+    const report = detectAudioCapabilities({
+      AudioContext: createMockAudioContextClass() as unknown as typeof AudioContext,
+      OfflineAudioContext: (class {}) as unknown as typeof OfflineAudioContext,
+      navigator: { mediaDevices: { getUserMedia: async () => null } },
+    });
+    assert.equal(report.supported, true);
+    assert.equal(report.mode, 'realtime');
+    assert.equal(report.hasWebAudio, true);
+    assert.equal(report.hasMediaDevices, true);
+    assert.equal(report.fallbackReason, null);
+  });
+
+  it('detects webkitAudioContext and offline-only fallback states', () => {
+    const webkitReport = detectAudioCapabilities({
+      webkitAudioContext: createMockAudioContextClass() as unknown as typeof AudioContext,
+    });
+    assert.equal(webkitReport.mode, 'realtime');
+    assert.equal(webkitReport.hasWebkitWebAudio, true);
+
+    const offlineOnly = detectAudioCapabilities({
+      OfflineAudioContext: (class {}) as unknown as typeof OfflineAudioContext,
+    });
+    assert.equal(offlineOnly.supported, true);
+    assert.equal(offlineOnly.mode, 'offline-only');
+    assert.match(offlineOnly.fallbackReason ?? '', /offline rendering/i);
+  });
+
+  it('transitions engine to error state when Web Audio is unsupported', () => {
+    const originalWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {};
+    try {
+      const engine = new SoundForgeAudioEngine();
+      const cap = engine.getCapabilities();
+      assert.equal(cap.supported, false);
+      assert.equal(cap.mode, 'unsupported');
+      assert.throws(() => engine.ensureContext(), /unavailable/i);
+      assert.equal(engine.getLifecycleState(), 'error');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
+      }
+    }
   });
 });
