@@ -8,11 +8,13 @@ import type {
   AudioResourceOwner,
   AudioTrack,
   BufferOwnershipMode,
+  ClipScheduleWindow,
   EqBand,
   MasterSettings,
   MeterSnapshot,
   ProjectData,
   TrackEffects,
+  TrackGroup,
 } from '../types/daw';
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
 
@@ -376,17 +378,86 @@ function buildMasterChain(ctx: BaseAudioContext, master: MasterSettings): Master
   };
 }
 
-function computePeakRms(analyser: AnalyserNode, buf: Float32Array<ArrayBuffer>): { peak: number; rms: number } {
-  analyser.getFloatTimeDomainData(buf);
+export function computeTimeDomainMetrics(
+  samples: ArrayLike<number>
+): { peak: number; rms: number; clippedSamples: number } {
+  const len = samples.length;
+  if (len === 0) {
+    return { peak: 0, rms: 0, clippedSamples: 0 };
+  }
   let peak = 0;
   let sumSq = 0;
-  for (let i = 0; i < buf.length; i++) {
-    const v = buf[i];
+  let clippedSamples = 0;
+  for (let i = 0; i < len; i++) {
+    const raw = samples[i];
+    const v = Number.isFinite(raw) ? raw : 0;
     const a = Math.abs(v);
     if (a > peak) peak = a;
+    if (a > 1) clippedSamples++;
     sumSq += v * v;
   }
-  return { peak, rms: Math.sqrt(sumSq / buf.length) };
+  return { peak, rms: Math.sqrt(sumSq / len), clippedSamples };
+}
+
+export function computeEffectiveTrackGain(
+  track: Pick<AudioTrack, 'volume' | 'muted' | 'solo' | 'groupId'>,
+  groups: readonly TrackGroup[],
+  anySolo: boolean
+): number {
+  const group = track.groupId ? groups.find((g) => g.id === track.groupId) : null;
+  const isAudible = (!anySolo || track.solo) && !track.muted && !(group?.muted);
+  if (!isAudible) return 0;
+  const trackVol = Number.isFinite(track.volume) ? Math.max(0, track.volume) : 0;
+  const groupVol = group && Number.isFinite(group.volume) ? Math.max(0, group.volume) : 1;
+  return trackVol * groupVol;
+}
+
+export function resolveClipScheduleWindow(
+  clip: AudioClip,
+  fromTimeSec: number,
+  anchorCtxTime: number,
+  bufferDurationSec: number
+): ClipScheduleWindow | null {
+  if (!Number.isFinite(clip.startTime) || !Number.isFinite(clip.duration) || !Number.isFinite(bufferDurationSec)) {
+    return null;
+  }
+  const safeFrom = Math.max(0, Number.isFinite(fromTimeSec) ? fromTimeSec : 0);
+  const clipEnd = clip.startTime + clip.duration;
+  if (clipEnd <= safeFrom || clip.duration <= 0) return null;
+
+  let scheduleWhen = anchorCtxTime + (clip.startTime - safeFrom);
+  let bufferOffset = Math.max(0, Number.isFinite(clip.offset) ? clip.offset : 0);
+  let playDuration = clip.duration;
+
+  if (clip.startTime < safeFrom) {
+    const elapsed = safeFrom - clip.startTime;
+    scheduleWhen = anchorCtxTime;
+    bufferOffset += elapsed;
+    playDuration -= elapsed;
+  }
+
+  if (bufferOffset >= bufferDurationSec || playDuration <= 0.005) return null;
+  playDuration = Math.min(playDuration, bufferDurationSec - bufferOffset);
+  if (playDuration <= 0.005) return null;
+
+  const baseGain = Number.isFinite(clip.gain) ? Math.max(0, clip.gain) : 1;
+  const fadeIn = Math.min(Math.max(0, clip.fadeIn || 0), playDuration * 0.45);
+  const fadeOut = Math.min(Math.max(0, clip.fadeOut || 0), playDuration * 0.45);
+
+  return {
+    scheduleWhen,
+    bufferOffset,
+    playDuration,
+    fadeIn: clip.startTime >= safeFrom ? fadeIn : 0,
+    fadeOut,
+    baseGain,
+  };
+}
+
+function computePeakRms(analyser: AnalyserNode, buf: Float32Array<ArrayBuffer>): { peak: number; rms: number } {
+  analyser.getFloatTimeDomainData(buf);
+  const { peak, rms } = computeTimeDomainMetrics(buf);
+  return { peak, rms };
 }
 
 export class SoundForgeAudioEngine {
@@ -649,11 +720,8 @@ export class SoundForgeAudioEngine {
         this.trackGraphs.set(track.id, graph);
       }
 
-      const group = track.groupId ? project.groups.find((g) => g.id === track.groupId) : null;
-      const isAudible = (!anySolo || track.solo) && !track.muted && !(group?.muted);
-      const groupVol = group ? group.volume : 1;
-
-      this.updateTrackNodes(ctx, graph, track, isAudible ? track.volume * groupVol : 0);
+      const effectiveGain = computeEffectiveTrackGain(track, project.groups, anySolo);
+      this.updateTrackNodes(ctx, graph, track, effectiveGain);
     }
   }
 
@@ -801,51 +869,31 @@ export class SoundForgeAudioEngine {
       if (!graph) continue;
 
       for (const clip of track.clips) {
-        const clipEnd = clip.startTime + clip.duration;
-        if (clipEnd <= fromTimeSec) continue;
-
         const buffer = this.getCachedBuffer(project.id, clip.sourceType, clip.fileName);
         if (!buffer) continue;
+
+        const win = resolveClipScheduleWindow(clip, fromTimeSec, anchorCtxTime, buffer.duration);
+        if (!win) continue;
 
         const src = ctx.createBufferSource();
         src.buffer = buffer;
 
         const clipGain = ctx.createGain();
-        const baseGain = clip.gain ?? 1;
-
-        let scheduleWhen = anchorCtxTime + (clip.startTime - fromTimeSec);
-        let bufferOffset = clip.offset;
-        let playDuration = clip.duration;
-
-        if (clip.startTime < fromTimeSec) {
-          const elapsed = fromTimeSec - clip.startTime;
-          scheduleWhen = anchorCtxTime;
-          bufferOffset = clip.offset + elapsed;
-          playDuration = clip.duration - elapsed;
-        }
-
-        if (bufferOffset >= buffer.duration || playDuration <= 0.005) continue;
-        playDuration = Math.min(playDuration, buffer.duration - bufferOffset);
-
-        // Apply clip fade-in & fade-out automation
-        const fadeIn = Math.min(clip.fadeIn || 0, playDuration * 0.45);
-        const fadeOut = Math.min(clip.fadeOut || 0, playDuration * 0.45);
-
-        if (fadeIn > 0.005 && clip.startTime >= fromTimeSec) {
-          clipGain.gain.setValueAtTime(0.0001, scheduleWhen);
-          clipGain.gain.linearRampToValueAtTime(baseGain, scheduleWhen + fadeIn);
+        if (win.fadeIn > 0.005) {
+          clipGain.gain.setValueAtTime(0.0001, win.scheduleWhen);
+          clipGain.gain.linearRampToValueAtTime(win.baseGain, win.scheduleWhen + win.fadeIn);
         } else {
-          clipGain.gain.setValueAtTime(baseGain, scheduleWhen);
+          clipGain.gain.setValueAtTime(win.baseGain, win.scheduleWhen);
         }
 
-        if (fadeOut > 0.005) {
-          const fadeOutStart = scheduleWhen + playDuration - fadeOut;
-          clipGain.gain.setValueAtTime(baseGain, Math.max(scheduleWhen, fadeOutStart));
-          clipGain.gain.linearRampToValueAtTime(0.0001, scheduleWhen + playDuration);
+        if (win.fadeOut > 0.005) {
+          const fadeOutStart = win.scheduleWhen + win.playDuration - win.fadeOut;
+          clipGain.gain.setValueAtTime(win.baseGain, Math.max(win.scheduleWhen, fadeOutStart));
+          clipGain.gain.linearRampToValueAtTime(0.0001, win.scheduleWhen + win.playDuration);
         }
 
         src.connect(clipGain).connect(graph.input);
-        src.start(scheduleWhen, bufferOffset, playDuration);
+        src.start(win.scheduleWhen, win.bufferOffset, win.playDuration);
         if (!customTrackMap) {
           this.activeSources.push(src);
         }
@@ -985,12 +1033,9 @@ export class SoundForgeAudioEngine {
     const anySolo = project.tracks.some((t) => t.solo);
 
     for (const track of project.tracks) {
-      const group = track.groupId ? project.groups.find((g) => g.id === track.groupId) : null;
-      const isAudible = (!anySolo || track.solo) && !track.muted && !(group?.muted);
-      const groupVol = group ? group.volume : 1;
       const trackCopy: AudioTrack = {
         ...track,
-        volume: isAudible ? track.volume * groupVol : 0,
+        volume: computeEffectiveTrackGain(track, project.groups, anySolo),
       };
       const graph = buildTrackChain(offline, trackCopy, masterGraph.input);
       offlineTracks.set(track.id, graph);

@@ -280,6 +280,15 @@ export interface AudioEngineErrorRecord {
   context?: Record<string, string | number | boolean>;
 }
 
+export interface ClipScheduleWindow {
+  scheduleWhen: number;
+  bufferOffset: number;
+  playDuration: number;
+  fadeIn: number;
+  fadeOut: number;
+  baseGain: number;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
