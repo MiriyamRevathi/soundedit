@@ -836,3 +836,5 @@ export interface DspPreviewResult {
   createdAt: string;
 }
 
+export type FadeCurveType = 'linear' | 'equal-power' | 'exponential' | 'logarithmic' | 's-curve';
+
