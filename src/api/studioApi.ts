@@ -5,6 +5,7 @@ import type {
   ProjectSummary,
   ServerCapabilities,
 } from '../types/daw';
+import { stampProjectSchemaVersion } from '../services/projectSchema';
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -50,12 +51,13 @@ export const studioApi = {
   },
 
   async saveProject(project: ProjectData): Promise<ProjectData> {
+    const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
     const data = await jsonRequest<{ project: ProjectData }>(
       `/api/projects/${encodeURIComponent(project.id)}`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(project),
+        body: JSON.stringify(versioned),
       }
     );
     return data.project;

@@ -164,6 +164,7 @@ export interface MasterSettings {
 }
 
 export interface ProjectData {
+  schemaVersion?: number;
   id: string;
   name: string;
   description: string;
