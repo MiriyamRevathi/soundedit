@@ -9,6 +9,8 @@ import type {
   MixerBusKind,
   MixerBusNode,
   SendRouteConfig,
+  SidechainRouteConfig,
+  SidechainValidationResult,
   TrackBusAssignment,
 } from '../types/daw';
 
@@ -372,4 +374,53 @@ export function computeCompressorTimeCoefficients(
     attackCoeff: Math.exp(-1 / (safeAttack * safeRate)),
     releaseCoeff: Math.exp(-1 / (safeRelease * safeRate)),
   };
+}
+
+/**
+ * Validates a sidechain key route and prevents direct self-feedback loops.
+ */
+export function validateSidechainRoute(
+  route: SidechainRouteConfig,
+  knownTrackIds?: Set<string>
+): SidechainValidationResult {
+  const errors: string[] = [];
+  if (!route.sourceTrackId || !route.targetTrackId) {
+    errors.push('Sidechain sourceTrackId and targetTrackId must both be non-empty.');
+  }
+  if (route.sourceTrackId && route.sourceTrackId === route.targetTrackId) {
+    errors.push('Sidechain source and target tracks cannot be identical (self-feedback loop).');
+  }
+  if (knownTrackIds) {
+    if (!knownTrackIds.has(route.sourceTrackId)) {
+      errors.push(`Unknown sidechain source track "${route.sourceTrackId}".`);
+    }
+    if (!knownTrackIds.has(route.targetTrackId)) {
+      errors.push(`Unknown sidechain target track "${route.targetTrackId}".`);
+    }
+  }
+  if (!Number.isFinite(route.ratio) || route.ratio < 1) {
+    errors.push('Sidechain ratio must be >= 1.');
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Computes linear ducking multiplier in [depthFloor, 1] driven by sidechain key signal level.
+ */
+export function computeSidechainDuckGainLinear(
+  keyLevelLinear: number,
+  route: SidechainRouteConfig
+): number {
+  if (!route.enabled || !Number.isFinite(keyLevelLinear) || keyLevelLinear <= 1e-6) {
+    return 1;
+  }
+  const keyDb = 20 * Math.log10(keyLevelLinear);
+  const overshoot = keyDb - route.thresholdDb;
+  if (overshoot <= 0) return 1;
+
+  const ratio = Math.max(1, route.ratio);
+  const rawReductionDb = -(overshoot * (1 - 1 / ratio));
+  const maxDuckDb = -Math.abs(route.depthDb);
+  const clampedReductionDb = Math.max(maxDuckDb, Math.min(0, rawReductionDb));
+  return Math.round(Math.pow(10, clampedReductionDb / 20) * 10000) / 10000;
 }

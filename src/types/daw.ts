@@ -989,3 +989,20 @@ export interface CompressorBallisticsCoefficients {
   releaseCoeff: number;
 }
 
+export interface SidechainRouteConfig {
+  id: string;
+  sourceTrackId: string;
+  targetTrackId: string;
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  depthDb: number;
+  enabled: boolean;
+}
+
+export interface SidechainValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
