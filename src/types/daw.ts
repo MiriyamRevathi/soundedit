@@ -317,6 +317,15 @@ export interface DisposeEngineOptions {
   clearErrorLog?: boolean;
 }
 
+export interface AudioCompatibilityMatrixEntry {
+  id: string;
+  label: string;
+  expectedMode: AudioCapabilityMode;
+  expectedCanRecord: boolean;
+  report: AudioCapabilityReport;
+  passed: boolean;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

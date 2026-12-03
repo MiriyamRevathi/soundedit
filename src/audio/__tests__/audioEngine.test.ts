@@ -6,9 +6,11 @@ import {
   computeEffectiveTrackGain,
   computeTimeDomainMetrics,
   createAudioFormatSpec,
+  DEFAULT_BROWSER_AUDIO_PROFILES,
   detectAudioCapabilities,
   durationForFrames,
   estimateAudioBufferBytes,
+  evaluateAudioCompatibilityMatrix,
   framesForDuration,
   getChannelLayout,
   getClipDurationSafe,
@@ -426,6 +428,16 @@ describe('Engine teardown and resource disposal (PR 008)', () => {
       } else {
         (globalThis as Record<string, unknown>).window = originalWindow;
       }
+    }
+  });
+});
+
+describe('Browser audio compatibility test matrix (PR 009)', () => {
+  it('evaluates all baseline browser audio profiles and passes expectations', () => {
+    const results = evaluateAudioCompatibilityMatrix(DEFAULT_BROWSER_AUDIO_PROFILES);
+    assert.equal(results.length, 4);
+    for (const entry of results) {
+      assert.equal(entry.passed, true, `Profile ${entry.id} failed compatibility check`);
     }
   });
 });
