@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {
   createDefaultEffects,
   createDefaultEq,
+  createDefaultMaster,
+  createDefaultSynth,
+  createDefaultDrumPatterns,
   type AudioClip,
   type AudioTrack,
+  type ProjectData,
 } from '../../types/daw';
 import {
   applyClipNonDestructiveEdit,
@@ -19,6 +23,7 @@ import {
   createAutomationLane,
   createTrackGroup,
   deleteClipFromTracks,
+  deserializeTimelineState,
   detectAdjacentClipOverlap,
   duplicateClipInTracks,
   evaluateAutomationLaneAtTime,
@@ -32,6 +37,7 @@ import {
   rippleInsertGap,
   secondsToBarBeat,
   selectClipsInRange,
+  serializeTimelineState,
   snapSecondsToMusicalGrid,
   splitClipInTracks,
   toggleGroupCollapsed,
@@ -269,5 +275,54 @@ describe('Timeline automation lanes (PR 029)', () => {
 
     const removed = removeAutomationPoint(lane, 2.0);
     assert.equal(removed.points.length, 2);
+  });
+});
+
+describe('Timeline serialization regression tests (PR 030)', () => {
+  it('round-trips clips, non-destructive edits, automation lanes, and groups cleanly', () => {
+    const editedClip = applyClipNonDestructiveEdit(
+      makeClip({ id: 'c-edit' }),
+      { reversed: true, playbackRate: 1.25 },
+      'Half-time tweak'
+    );
+    let volLane = createAutomationLane('t1', 'volume');
+    volLane = upsertAutomationPoint(volLane, 0, 0.4);
+    volLane = upsertAutomationPoint(volLane, 2, 1.0);
+
+    const track = { ...makeTrack([editedClip], 't1'), groupId: 'g1', automationLanes: [volLane] };
+    const { groups } = createTrackGroup([], 'Synths', '#A78BFA', 'g1');
+
+    const project: ProjectData = {
+      schemaVersion: 2,
+      id: 'proj-serial',
+      name: 'Serialization Test',
+      description: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      bpm: 112,
+      timeSignature: [4, 4],
+      sampleRate: 44100,
+      loopEnabled: true,
+      loopStart: 1,
+      loopEnd: 9,
+      tracks: [track],
+      groups,
+      master: createDefaultMaster(),
+      synth: createDefaultSynth(),
+      midiNotes: [],
+      drumPatterns: createDefaultDrumPatterns(),
+      activeDrumPatternId: 'pat-a',
+    };
+
+    const json = serializeTimelineState(project);
+    const restored = deserializeTimelineState(json);
+    assert.equal(restored.bpm, 112);
+    assert.equal(restored.loopEnabled, true);
+    assert.equal(restored.groups[0].id, 'g1');
+    assert.equal(restored.tracks[0].clips[0].edits?.reversed, true);
+    assert.equal(restored.tracks[0].automationLanes?.[0].points.length, 2);
+
+    assert.throws(() => deserializeTimelineState('{broken'), /malformed/i);
+    assert.throws(() => deserializeTimelineState('{}'), /tracks array/i);
   });
 });

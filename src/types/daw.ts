@@ -151,6 +151,17 @@ export interface AutomationLane {
   points: AutomationPoint[];
 }
 
+export interface TimelineSerializationSnapshot {
+  schemaVersion: number;
+  bpm: number;
+  timeSignature: [number, number];
+  loopEnabled: boolean;
+  loopStart: number;
+  loopEnd: number;
+  groups: TrackGroup[];
+  tracks: AudioTrack[];
+}
+
 export interface AudioTrack {
   id: string;
   name: string;
