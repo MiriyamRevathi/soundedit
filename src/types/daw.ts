@@ -1117,3 +1117,19 @@ export interface MidiControllerSnapshot {
   sustainedPitches: number[];
 }
 
+export interface SynthPresetPayload {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  category: 'bass' | 'lead' | 'pad' | 'pluck' | 'keys';
+  author: string;
+  settings: SynthSettings;
+  createdAt: string;
+}
+
+export interface SynthPresetValidationResult {
+  valid: boolean;
+  preset: SynthPresetPayload | null;
+  errors: string[];
+}
+
