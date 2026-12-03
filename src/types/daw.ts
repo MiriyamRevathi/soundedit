@@ -925,3 +925,23 @@ export interface DspHistoryStats {
   canRedo: boolean;
 }
 
+// Phase 6: Mixer, Routing & Effects Domain Types
+export type MixerBusKind = 'master' | 'submix' | 'aux';
+
+export interface MixerBusNode {
+  id: string;
+  name: string;
+  kind: MixerBusKind;
+  outputBusId: string | null;
+  volume: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+  color: string;
+}
+
+export interface TrackBusAssignment {
+  trackId: string;
+  outputBusId: string;
+}
+
