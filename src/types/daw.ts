@@ -850,3 +850,20 @@ export interface DeClickReport {
   maxTransientDelta: number;
 }
 
+export type NormalizationMode = 'peak' | 'rms' | 'lufs';
+
+export interface NormalizationOptions {
+  mode: NormalizationMode;
+  targetDb: number;
+  maxPeakCeilingDb?: number;
+}
+
+export interface NormalizationReport {
+  pcm: PcmAudioData;
+  mode: NormalizationMode;
+  appliedGainDb: number;
+  peakLimited: boolean;
+  measuredBeforeDb: number;
+  measuredAfterDb: number;
+}
+

@@ -10,6 +10,9 @@ import {
   evaluateFadeCurve,
   getDspOperationSpec,
   listDspOperations,
+  measureIntegratedLoudnessApproxLufs,
+  measureRmsDbfsPcm,
+  normalizePcm,
   previewDspOperation,
   resolvePcmSelectionFrames,
   validateDspOperationParams,
@@ -107,5 +110,28 @@ describe('Phase 5 dspEffects — PR 044 crossfade and de-click processing', () =
       2
     );
     assert.ok(smoothed.channels[0][4] > 0.2 && smoothed.channels[0][4] < 0.8);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 045 peak and loudness normalization modes', () => {
+  it('normalizes accurately by peak, RMS, and LUFS with peak ceiling protection', () => {
+    const sine = new Float32Array(1000);
+    for (let i = 0; i < sine.length; i++) {
+      sine[i] = 0.25 * Math.sin((2 * Math.PI * 10 * i) / sine.length);
+    }
+    const src = { sampleRate: 1000, channels: [sine, new Float32Array(sine)] };
+
+    const peakNorm = normalizePcm(src, { mode: 'peak', targetDb: -1.0 });
+    assert.ok(Math.abs(peakNorm.measuredAfterDb - -1.0) < 0.15);
+    assert.equal(peakNorm.peakLimited, false);
+
+    const rmsNorm = normalizePcm(src, { mode: 'rms', targetDb: -18 });
+    assert.ok(Math.abs(measureRmsDbfsPcm(rmsNorm.pcm) - -18) < 0.2);
+
+    const lufsNorm = normalizePcm(src, { mode: 'lufs', targetDb: -14 });
+    assert.ok(Math.abs(measureIntegratedLoudnessApproxLufs(lufsNorm.pcm) - -14) < 0.2);
+
+    const ceilingProtected = normalizePcm(src, { mode: 'lufs', targetDb: -1, maxPeakCeilingDb: -0.5 });
+    assert.equal(ceilingProtected.peakLimited, true);
   });
 });
