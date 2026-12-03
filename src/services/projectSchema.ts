@@ -6,7 +6,10 @@ import {
   createDefaultSynth,
   TRACK_COLORS,
   type AudioTrack,
+  type MissingMediaItem,
+  type MissingMediaReport,
   type ProjectData,
+  type RelinkMediaEntry,
 } from '../types/daw';
 
 export const CURRENT_PROJECT_SCHEMA_VERSION = 2;
@@ -166,5 +169,79 @@ export function migrateProjectData(raw: Record<string, unknown>): ProjectMigrati
     migrated: fromVersion < CURRENT_PROJECT_SCHEMA_VERSION,
     fromVersion,
     toVersion: CURRENT_PROJECT_SCHEMA_VERSION,
+  };
+}
+
+export function findMissingProjectMedia(
+  project: Pick<ProjectData, 'id' | 'tracks'>,
+  projectAudioFiles: ReadonlySet<string>,
+  libraryFiles: ReadonlySet<string>
+): MissingMediaReport {
+  const missing: MissingMediaItem[] = [];
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      const exists =
+        clip.sourceType === 'library'
+          ? libraryFiles.has(clip.fileName)
+          : projectAudioFiles.has(clip.fileName);
+      if (!exists) {
+        missing.push({
+          trackId: track.id,
+          trackName: track.name,
+          clipId: clip.id,
+          clipName: clip.name,
+          fileName: clip.fileName,
+          sourceType: clip.sourceType,
+        });
+      }
+    }
+  }
+  return {
+    projectId: project.id,
+    missingCount: missing.length,
+    missing,
+  };
+}
+
+export function applyClipMediaRelinks(
+  project: ProjectData,
+  relinks: readonly RelinkMediaEntry[],
+  projectAudioFiles: ReadonlySet<string>,
+  libraryFiles: ReadonlySet<string>
+): { project: ProjectData; relinkedCount: number } {
+  const byClipId = new Map<string, RelinkMediaEntry>();
+  for (const item of relinks) {
+    if (item && typeof item.clipId === 'string' && typeof item.newFileName === 'string' && item.newFileName.trim()) {
+      byClipId.set(item.clipId, item);
+    }
+  }
+
+  let relinkedCount = 0;
+  const tracks = project.tracks.map((track) => ({
+    ...track,
+    clips: track.clips.map((clip) => {
+      const entry = byClipId.get(clip.id);
+      if (!entry) return clip;
+      const targetSource = entry.newSourceType ?? clip.sourceType;
+      const targetPool = targetSource === 'library' ? libraryFiles : projectAudioFiles;
+      if (!targetPool.has(entry.newFileName)) {
+        throw new Error(`Relink target file not found in ${targetSource}: ${entry.newFileName}`);
+      }
+      relinkedCount++;
+      return {
+        ...clip,
+        fileName: entry.newFileName,
+        sourceType: targetSource,
+      };
+    }),
+  }));
+
+  return {
+    project: {
+      ...project,
+      tracks,
+      updatedAt: new Date().toISOString(),
+    },
+    relinkedCount,
   };
 }

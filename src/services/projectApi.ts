@@ -2,8 +2,10 @@ import type {
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
+  MissingMediaReport,
   ProjectData,
   ProjectSummary,
+  RelinkMediaEntry,
   ServerCapabilities,
 } from '../types/daw';
 import { migrateProjectData, stampProjectSchemaVersion, validateProjectPayload } from './projectSchema';
@@ -156,6 +158,30 @@ export async function getProjectMediaIndex(id: string, rebuild = false): Promise
   }
   const data = await res.json();
   return data.index;
+}
+
+export async function checkMissingMedia(id: string): Promise<MissingMediaReport> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/missing-media`);
+  if (!res.ok) {
+    throw new Error('Failed to check missing media');
+  }
+  return res.json();
+}
+
+export async function relinkProjectMedia(
+  id: string,
+  relinks: RelinkMediaEntry[]
+): Promise<{ project: ProjectData; relinkedCount: number }> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/relink-media`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ relinks }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to relink project media');
+  }
+  return res.json();
 }
 
 export async function uploadProjectAudio(

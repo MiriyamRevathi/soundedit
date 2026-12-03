@@ -2,8 +2,10 @@ import type {
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
+  MissingMediaReport,
   ProjectData,
   ProjectSummary,
+  RelinkMediaEntry,
   ServerCapabilities,
 } from '../types/daw';
 import { migrateProjectData, stampProjectSchemaVersion, validateProjectPayload } from '../services/projectSchema';
@@ -113,6 +115,21 @@ export const studioApi = {
       `/api/projects/${encodeURIComponent(id)}/media-index${qs}`
     );
     return data.index;
+  },
+
+  async checkMissingMedia(id: string): Promise<MissingMediaReport> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/missing-media`);
+  },
+
+  async relinkProjectMedia(
+    id: string,
+    relinks: RelinkMediaEntry[]
+  ): Promise<{ project: ProjectData; relinkedCount: number }> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/relink-media`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relinks }),
+    });
   },
 
   async uploadProjectAudio(

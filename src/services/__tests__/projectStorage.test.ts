@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  applyClipMediaRelinks,
   CURRENT_PROJECT_SCHEMA_VERSION,
   detectProjectSchemaVersion,
+  findMissingProjectMedia,
   isCurrentSchemaVersion,
   migrateProjectData,
   stampProjectSchemaVersion,
@@ -157,5 +159,76 @@ describe('Media asset metadata index (PR 014)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Missing-media detection and relink workflow (PR 015)', () => {
+  it('detects missing project/library clips and relinks valid targets', () => {
+    const migrated = migrateProjectData({
+      id: 'proj-relink',
+      tracks: [
+        {
+          id: 't1',
+          name: 'Vocals',
+          clips: [
+            {
+              id: 'c1',
+              name: 'Lead Take',
+              fileName: 'missing_take.wav',
+              sourceType: 'project',
+              startTime: 0,
+              offset: 0,
+              duration: 4,
+              sourceDuration: 4,
+              fadeIn: 0,
+              fadeOut: 0,
+              gain: 1,
+              color: '#A78BFA',
+            },
+            {
+              id: 'c2',
+              name: 'Hat Loop',
+              fileName: 'lib_hat.wav',
+              sourceType: 'library',
+              startTime: 0,
+              offset: 0,
+              duration: 2,
+              sourceDuration: 2,
+              fadeIn: 0,
+              fadeOut: 0,
+              gain: 1,
+              color: '#F472B6',
+            },
+          ],
+        },
+      ],
+    });
+
+    const projectPool = new Set(['recovered_take.wav']);
+    const libraryPool = new Set(['lib_hat.wav']);
+
+    const report = findMissingProjectMedia(migrated.project, projectPool, libraryPool);
+    assert.equal(report.missingCount, 1);
+    assert.equal(report.missing[0].clipId, 'c1');
+
+    const relinked = applyClipMediaRelinks(
+      migrated.project,
+      [{ clipId: 'c1', newFileName: 'recovered_take.wav' }],
+      projectPool,
+      libraryPool
+    );
+    assert.equal(relinked.relinkedCount, 1);
+    assert.equal(findMissingProjectMedia(relinked.project, projectPool, libraryPool).missingCount, 0);
+
+    assert.throws(
+      () =>
+        applyClipMediaRelinks(
+          migrated.project,
+          [{ clipId: 'c1', newFileName: 'still_missing.wav' }],
+          projectPool,
+          libraryPool
+        ),
+      /not found/i
+    );
   });
 });
