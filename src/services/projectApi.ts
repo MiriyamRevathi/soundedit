@@ -5,7 +5,7 @@ import type {
   ProjectSummary,
   ServerCapabilities,
 } from '../types/daw';
-import { stampProjectSchemaVersion } from './projectSchema';
+import { migrateProjectData, stampProjectSchemaVersion, validateProjectPayload } from './projectSchema';
 
 const PREFS_KEY = 'soundforge_studio_prefs_v1';
 
@@ -64,7 +64,12 @@ export async function loadProject(id: string): Promise<{ project: ProjectData; r
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || 'Failed to load project');
   }
-  return res.json();
+  const data = await res.json();
+  const migrated = migrateProjectData(data.project as Record<string, unknown>);
+  return {
+    project: migrated.project,
+    recoveredFromBackup: Boolean(data.recoveredFromBackup),
+  };
 }
 
 export async function createProject(payload: {
@@ -87,6 +92,10 @@ export async function createProject(payload: {
 }
 
 export async function saveProject(project: ProjectData): Promise<ProjectData> {
+  const validation = validateProjectPayload(project);
+  if (!validation.valid) {
+    throw new Error(validation.errors[0] || 'Invalid project payload');
+  }
   const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
   const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
     method: 'PUT',
