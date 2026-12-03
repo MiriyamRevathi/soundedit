@@ -289,6 +289,14 @@ export interface ClipScheduleWindow {
   baseGain: number;
 }
 
+export type AudioChannelLayout = 'mono' | 'stereo';
+
+export interface AudioFormatSpec {
+  sampleRate: number;
+  channels: 1 | 2;
+  layout: AudioChannelLayout;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
