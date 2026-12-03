@@ -7,8 +7,12 @@ import {
   type AudioTrack,
 } from '../../types/daw';
 import {
+  computeClipMovePatch,
+  computeClipTrimLeftPatch,
+  computeClipTrimRightPatch,
   deleteClipFromTracks,
   duplicateClipInTracks,
+  MIN_CLIP_DURATION_SEC,
   splitClipInTracks,
   updateClipInTracks,
 } from '../timelineDomain';
@@ -73,5 +77,28 @@ describe('Timeline domain layer extraction (PR 021)', () => {
 
     const deleted = deleteClipFromTracks(updated, 'track-1', 'clip-dup');
     assert.equal(deleted[0].clips.length, 1);
+  });
+});
+
+describe('Deterministic clip move and trim operations (PR 022)', () => {
+  it('clamps move at 0, right trim within sourceDuration, and left trim within offset/duration bounds', () => {
+    assert.deepEqual(computeClipMovePatch(2.0, -5.0), { startTime: 0 });
+    assert.deepEqual(computeClipMovePatch(1.2, 0.7, (s) => Math.round(s * 2) / 2), { startTime: 2 });
+
+    assert.deepEqual(computeClipTrimRightPatch(1.0, 3.0, 5.0, 10.0), { duration: 4.0 });
+    assert.deepEqual(computeClipTrimRightPatch(1.0, 3.0, 5.0, -10.0), { duration: MIN_CLIP_DURATION_SEC });
+
+    const leftForward = computeClipTrimLeftPatch(2.0, 0.5, 4.0, 1.25);
+    assert.deepEqual(leftForward, { startTime: 3.25, offset: 1.75, duration: 2.75 });
+
+    const leftClampedToOffset = computeClipTrimLeftPatch(2.0, 0.5, 4.0, -3.0);
+    assert.deepEqual(leftClampedToOffset, { startTime: 1.5, offset: 0, duration: 4.5 });
+
+    const leftClampedToMinDur = computeClipTrimLeftPatch(2.0, 0.5, 4.0, 10.0);
+    assert.deepEqual(leftClampedToMinDur, {
+      startTime: 5.9,
+      offset: 4.4,
+      duration: MIN_CLIP_DURATION_SEC,
+    });
   });
 });
