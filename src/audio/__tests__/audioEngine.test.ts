@@ -8,12 +8,14 @@ import {
   createAudioFormatSpec,
   DEFAULT_BROWSER_AUDIO_PROFILES,
   detectAudioCapabilities,
+  DSP_SIGNAL_FLOW_STAGES,
   durationForFrames,
   estimateAudioBufferBytes,
   evaluateAudioCompatibilityMatrix,
   framesForDuration,
   getChannelLayout,
   getClipDurationSafe,
+  getDspSignalFlowStages,
   normalizeChannelCount,
   normalizeSampleRate,
   resolveClipScheduleWindow,
@@ -439,5 +441,21 @@ describe('Browser audio compatibility test matrix (PR 009)', () => {
     for (const entry of results) {
       assert.equal(entry.passed, true, `Profile ${entry.id} failed compatibility check`);
     }
+  });
+});
+
+describe('DSP signal-flow architecture metadata (PR 010)', () => {
+  it('exposes strictly ordered unique track-to-master DSP stages', () => {
+    const stages = getDspSignalFlowStages();
+    assert.equal(stages, DSP_SIGNAL_FLOW_STAGES);
+    assert.equal(stages.length, 15);
+    const ids = new Set<string>();
+    stages.forEach((stage, index) => {
+      assert.equal(stage.order, index + 1);
+      assert.equal(ids.has(stage.id), false);
+      ids.add(stage.id);
+    });
+    assert.equal(stages[0].owner, 'track');
+    assert.equal(stages[stages.length - 1].owner, 'master');
   });
 });
