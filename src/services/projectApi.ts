@@ -6,6 +6,7 @@ import type {
   MediaAssetIndex,
   MissingMediaReport,
   ProjectData,
+  ProjectPortabilityReport,
   ProjectSnapshotSummary,
   ProjectSummary,
   RelinkMediaEntry,
@@ -364,4 +365,12 @@ export async function restoreProjectSnapshot(id: string, snapshotId: string): Pr
   }
   const data = await res.json();
   return data.project;
+}
+
+export async function verifyProjectPortability(id: string): Promise<ProjectPortabilityReport> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/portability`);
+  if (!res.ok) {
+    throw new Error('Failed to verify project portability');
+  }
+  return res.json();
 }

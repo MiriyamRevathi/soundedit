@@ -31,6 +31,7 @@ import {
   restoreProjectSnapshot,
   saveAutosaveDraft,
   upsertMediaIndexEntry,
+  verifyProjectPortability,
 } from '../projectStorageFs';
 
 describe('SoundForge project schema versioning (PR 011)', () => {
@@ -366,6 +367,104 @@ describe('Audio asset hashing and duplicate detection (PR 019)', () => {
       assert.deepEqual(groups[0].files, ['take1.wav', 'take1_copy.wav']);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Project portability verification (PR 020)', () => {
+  it('verifies self-contained portability and flags missing, external library, and unsafe clips', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr020-'));
+    const libDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr020-lib-'));
+    try {
+      const audioDir = path.join(tmpDir, 'audio');
+      fs.mkdirSync(audioDir, { recursive: true });
+      fs.writeFileSync(path.join(audioDir, 'kick.wav'), createMinimalWavBuffer(44100, 2, 128));
+      fs.writeFileSync(path.join(libDir, 'shared_hat.wav'), createMinimalWavBuffer(44100, 2, 128));
+
+      // First save + second save so project.backup.json exists
+      const basePayload = {
+        name: 'Portable Session',
+        bpm: 120,
+        tracks: [
+          {
+            id: 't1',
+            name: 'Kick',
+            clips: [
+              {
+                id: 'c1',
+                name: 'Kick Stem',
+                fileName: 'kick.wav',
+                sourceType: 'project',
+                startTime: 0,
+                offset: 0,
+                duration: 1,
+                sourceDuration: 1,
+                fadeIn: 0,
+                fadeOut: 0,
+                gain: 1,
+                color: '#A78BFA',
+              },
+            ],
+          },
+        ],
+      };
+      atomicSaveProjectFiles(tmpDir, 'demo', basePayload);
+      atomicSaveProjectFiles(tmpDir, 'demo', basePayload);
+
+      const clean = verifyProjectPortability(tmpDir, 'demo', libDir);
+      assert.equal(clean.portable, true);
+      assert.equal(clean.selfContained, true);
+      assert.equal(clean.hasBackup, true);
+      assert.equal(clean.missingMediaCount, 0);
+
+      // Add a library clip reference -> portable=true, selfContained=false
+      atomicSaveProjectFiles(tmpDir, 'demo', {
+        ...basePayload,
+        tracks: [
+          {
+            ...basePayload.tracks[0],
+            clips: [
+              ...basePayload.tracks[0].clips,
+              {
+                ...basePayload.tracks[0].clips[0],
+                id: 'c2',
+                name: 'Shared Hat',
+                fileName: 'shared_hat.wav',
+                sourceType: 'library',
+              },
+            ],
+          },
+        ],
+      });
+      const withLib = verifyProjectPortability(tmpDir, 'demo', libDir);
+      assert.equal(withLib.portable, true);
+      assert.equal(withLib.selfContained, false);
+      assert.deepEqual(withLib.externalLibraryClips, ['shared_hat.wav']);
+
+      // Add an unsafe missing clip -> portable=false
+      atomicSaveProjectFiles(tmpDir, 'demo', {
+        ...basePayload,
+        tracks: [
+          {
+            ...basePayload.tracks[0],
+            clips: [
+              {
+                ...basePayload.tracks[0].clips[0],
+                id: 'c3',
+                name: 'Broken',
+                fileName: '../secret.wav',
+              },
+            ],
+          },
+        ],
+      });
+      const broken = verifyProjectPortability(tmpDir, 'demo', libDir);
+      assert.equal(broken.portable, false);
+      assert.ok(broken.issues.some((i) => i.code === 'UNSAFE_PATH'));
+      assert.ok(broken.issues.some((i) => i.code === 'MISSING_MEDIA'));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(libDir, { recursive: true, force: true });
     }
   });
 });

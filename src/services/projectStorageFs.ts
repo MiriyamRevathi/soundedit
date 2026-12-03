@@ -7,10 +7,13 @@ import type {
   MediaAssetIndex,
   MediaAssetIndexEntry,
   ProjectData,
+  ProjectPortabilityIssue,
+  ProjectPortabilityReport,
   ProjectSnapshotSummary,
 } from '../types/daw';
 import {
   CURRENT_PROJECT_SCHEMA_VERSION,
+  findMissingProjectMedia,
   migrateProjectData,
   stampProjectSchemaVersion,
   validateProjectPayload,
@@ -390,4 +393,89 @@ export function restoreProjectSnapshot(
     throw new Error('Snapshot payload is invalid');
   }
   return atomicSaveProjectFiles(projDir, projectId, parsed.project);
+}
+
+export function verifyProjectPortability(
+  projDir: string,
+  projectId: string,
+  libraryDir?: string
+): ProjectPortabilityReport {
+  const issues: ProjectPortabilityIssue[] = [];
+  const hasBackup = fs.existsSync(resolveSafeStoragePath(projDir, 'project.backup.json'));
+  if (!hasBackup) {
+    issues.push({
+      severity: 'warning',
+      code: 'MISSING_BACKUP',
+      message: 'project.backup.json is missing; create a save to restore redundancy.',
+    });
+  }
+
+  let project: ProjectData;
+  try {
+    project = loadProjectWithRecovery(projDir, projectId).project;
+  } catch (err) {
+    return {
+      projectId,
+      portable: false,
+      selfContained: false,
+      hasBackup,
+      schemaVersion: 1,
+      externalLibraryClips: [],
+      missingMediaCount: 0,
+      issues: [
+        ...issues,
+        {
+          severity: 'error',
+          code: 'INVALID_SCHEMA',
+          message: err instanceof Error ? err.message : 'Unable to load project metadata',
+        },
+      ],
+    };
+  }
+
+  const audioDir = resolveSafeStoragePath(projDir, 'audio');
+  const projectAudioFiles = new Set(fs.existsSync(audioDir) ? fs.readdirSync(audioDir) : []);
+  const libraryFiles = new Set(libraryDir && fs.existsSync(libraryDir) ? fs.readdirSync(libraryDir) : []);
+
+  const externalLibraryClips: string[] = [];
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      if (clip.fileName.includes('..') || clip.fileName.includes('/') || clip.fileName.includes('\\')) {
+        issues.push({
+          severity: 'error',
+          code: 'UNSAFE_PATH',
+          message: `Clip "${clip.name}" uses an unsafe file reference: ${clip.fileName}`,
+        });
+      }
+      if (clip.sourceType === 'library') {
+        externalLibraryClips.push(clip.fileName);
+        issues.push({
+          severity: 'warning',
+          code: 'EXTERNAL_LIBRARY_REF',
+          message: `Clip "${clip.name}" references shared library sample "${clip.fileName}" outside project/audio/.`,
+        });
+      }
+    }
+  }
+
+  const missingReport = findMissingProjectMedia(project, projectAudioFiles, libraryFiles);
+  for (const item of missingReport.missing) {
+    issues.push({
+      severity: 'error',
+      code: 'MISSING_MEDIA',
+      message: `Missing ${item.sourceType} audio file "${item.fileName}" for clip "${item.clipName}".`,
+    });
+  }
+
+  const hasErrors = issues.some((i) => i.severity === 'error');
+  return {
+    projectId,
+    portable: !hasErrors,
+    selfContained: !hasErrors && externalLibraryClips.length === 0,
+    hasBackup,
+    schemaVersion: project.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
+    externalLibraryClips,
+    missingMediaCount: missingReport.missingCount,
+    issues,
+  };
 }
