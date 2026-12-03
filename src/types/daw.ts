@@ -838,3 +838,15 @@ export interface DspPreviewResult {
 
 export type FadeCurveType = 'linear' | 'equal-power' | 'exponential' | 'logarithmic' | 's-curve';
 
+export interface CrossfadeBlendResult {
+  pcm: PcmAudioData;
+  overlapFrames: number;
+  curve: FadeCurveType;
+}
+
+export interface DeClickReport {
+  pcm: PcmAudioData;
+  repairedSamples: number;
+  maxTransientDelta: number;
+}
+
