@@ -5,6 +5,7 @@ import type {
   ProjectSummary,
   ServerCapabilities,
 } from '../types/daw';
+import { stampProjectSchemaVersion } from './projectSchema';
 
 const PREFS_KEY = 'soundforge_studio_prefs_v1';
 
@@ -86,10 +87,11 @@ export async function createProject(payload: {
 }
 
 export async function saveProject(project: ProjectData): Promise<ProjectData> {
+  const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
   const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(project),
+    body: JSON.stringify(versioned),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));

@@ -4,6 +4,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import { CURRENT_PROJECT_SCHEMA_VERSION, stampProjectSchemaVersion } from './src/services/projectSchema';
 
 const execFileAsync = promisify(execFile);
 
@@ -343,7 +344,7 @@ function generateStarterAudioAssets(): void {
       noiseGate: { enabled: false, thresholdDb: -45, reductionDb: -24 },
     };
 
-    const starterProject = {
+    const starterProject = stampProjectSchemaVersion({
       id: starterId,
       name: 'Midnight Velvet Session',
       description: 'Four-stem nocturnal electronic studio arrangement ready for multitrack mixing, effects, and mastering.',
@@ -554,7 +555,7 @@ function generateStarterAudioAssets(): void {
         },
       ],
       activeDrumPatternId: 'pat-a',
-    };
+    });
 
     const jsonStr = JSON.stringify(starterProject, null, 2);
     fs.writeFileSync(projectJsonPath, jsonStr, 'utf-8');
@@ -703,7 +704,7 @@ async function startServer() {
       ensureDir(resolveSafePath(projDir, 'assets'));
 
       const now = new Date().toISOString();
-      const projectData = {
+      const projectData = stampProjectSchemaVersion({
         ...req.body?.initialData,
         id,
         name,
@@ -711,7 +712,7 @@ async function startServer() {
         bpm,
         createdAt: now,
         updatedAt: now,
-      };
+      });
 
       const serialized = JSON.stringify(projectData, null, 2);
       fs.writeFileSync(resolveSafePath(projDir, 'project.json'), serialized, 'utf-8');
@@ -778,11 +779,12 @@ async function startServer() {
         fs.copyFileSync(jsonPath, backupPath);
       }
 
-      const updated = {
+      const updated = stampProjectSchemaVersion({
         ...payload,
         id,
+        schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
         updatedAt: new Date().toISOString(),
-      };
+      });
       const serialized = JSON.stringify(updated, null, 2);
       fs.writeFileSync(tempPath, serialized, 'utf-8');
       fs.renameSync(tempPath, jsonPath);
