@@ -1,6 +1,9 @@
 import type {
   AudioClip,
   AudioTrack,
+  AutomationLane,
+  AutomationPoint,
+  AutomationTarget,
   BarBeatPosition,
   ClipCrossfadeSpec,
   ClipEditMetadata,
@@ -584,4 +587,81 @@ export function rippleInsertGap(
 
     return { ...track, clips: nextClips };
   });
+}
+
+export function clampAutomationValue(target: AutomationTarget, value: number): number {
+  const safe = Number.isFinite(value) ? value : 0;
+  if (target === 'pan') {
+    return Math.max(-1, Math.min(1, safe));
+  }
+  return Math.max(0, Math.min(1.5, safe));
+}
+
+export function createAutomationLane(
+  trackId: string,
+  target: AutomationTarget,
+  id = `auto-${trackId}-${target}`
+): AutomationLane {
+  return {
+    id,
+    trackId,
+    target,
+    enabled: true,
+    points: [],
+  };
+}
+
+export function upsertAutomationPoint(
+  lane: AutomationLane,
+  timeSec: number,
+  value: number
+): AutomationLane {
+  const safeTime = roundMs(Math.max(0, Number.isFinite(timeSec) ? timeSec : 0));
+  const safeValue = clampAutomationValue(lane.target, value);
+  const filtered = lane.points.filter((p) => Math.abs(p.timeSec - safeTime) > 0.001);
+  const nextPoints: AutomationPoint[] = [...filtered, { timeSec: safeTime, value: safeValue }].sort(
+    (a, b) => a.timeSec - b.timeSec
+  );
+  return { ...lane, points: nextPoints };
+}
+
+export function removeAutomationPoint(
+  lane: AutomationLane,
+  timeSec: number,
+  toleranceSec = 0.01
+): AutomationLane {
+  return {
+    ...lane,
+    points: lane.points.filter((p) => Math.abs(p.timeSec - timeSec) > toleranceSec),
+  };
+}
+
+export function evaluateAutomationLaneAtTime(
+  lane: AutomationLane,
+  timeSec: number,
+  fallbackValue: number
+): number {
+  if (!lane.enabled || lane.points.length === 0) {
+    return clampAutomationValue(lane.target, fallbackValue);
+  }
+  const safeTime = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+  const sorted = [...lane.points].sort((a, b) => a.timeSec - b.timeSec);
+  if (safeTime <= sorted[0].timeSec) {
+    return clampAutomationValue(lane.target, sorted[0].value);
+  }
+  const last = sorted[sorted.length - 1];
+  if (safeTime >= last.timeSec) {
+    return clampAutomationValue(lane.target, last.value);
+  }
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (safeTime >= a.timeSec && safeTime <= b.timeSec) {
+      const span = b.timeSec - a.timeSec;
+      if (span <= 0) return clampAutomationValue(lane.target, b.value);
+      const t = (safeTime - a.timeSec) / span;
+      return clampAutomationValue(lane.target, a.value + (b.value - a.value) * t);
+    }
+  }
+  return clampAutomationValue(lane.target, fallbackValue);
 }

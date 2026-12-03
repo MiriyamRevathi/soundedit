@@ -136,6 +136,21 @@ export interface TimelineRangeSelection {
   trackIds?: string[];
 }
 
+export type AutomationTarget = 'volume' | 'pan';
+
+export interface AutomationPoint {
+  timeSec: number;
+  value: number;
+}
+
+export interface AutomationLane {
+  id: string;
+  trackId: string;
+  target: AutomationTarget;
+  enabled: boolean;
+  points: AutomationPoint[];
+}
+
 export interface AudioTrack {
   id: string;
   name: string;
@@ -149,6 +164,7 @@ export interface AudioTrack {
   eq: EqBand[];
   effects: TrackEffects;
   clips: AudioClip[];
+  automationLanes?: AutomationLane[];
 }
 
 export interface SynthSettings {
