@@ -9,6 +9,8 @@ import {
   type PianoRollQuantizeConfig,
   type PianoRollSnapDivision,
   type SmfParseResult,
+  type SynthModMatrixSlot,
+  type SynthModulatedTargets,
   type SynthPresetPayload,
   type SynthPresetValidationResult,
   type SynthSettings,
@@ -770,5 +772,68 @@ export function deserializeSynthPreset(rawJson: string): SynthPresetValidationRe
       createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
     },
     errors: [],
+  };
+}
+
+/**
+ * Evaluates a normalized bipolar LFO sample in [-1, 1] at cycle phase01.
+ */
+export function evaluateLfoWaveSample(
+  waveform: 'sine' | 'triangle' | 'square' | 'sawtooth',
+  phase01: number
+): number {
+  const p = ((phase01 % 1) + 1) % 1;
+  switch (waveform) {
+    case 'sine':
+      return Math.sin(2 * Math.PI * p);
+    case 'triangle':
+      return 1 - 4 * Math.abs(Math.round(p - 0.25) - (p - 0.25));
+    case 'square':
+      return p < 0.5 ? 1 : -1;
+    case 'sawtooth':
+      return 2 * p - 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Applies weighted modulation matrix slots (LFO, envelope, velocity, modWheel)
+ * onto oscillator detune/subMix and filter cutoff/resonance within bounded safety limits.
+ */
+export function computeModulatedSynthTargets(
+  settings: SynthSettings,
+  inputs: { lfo1?: number; env2?: number; velocity?: number; modWheel?: number },
+  slots: SynthModMatrixSlot[]
+): SynthModulatedTargets {
+  const safe = sanitizeSynthSettings(settings);
+  let cutoffOctaves = 0;
+  let resonanceDelta = 0;
+  let detuneDelta = 0;
+  let subMixDelta = 0;
+
+  for (const slot of slots) {
+    if (!slot.enabled) continue;
+    const amt = Math.max(-1, Math.min(1, Number.isFinite(slot.amount) ? slot.amount : 0));
+    const srcRaw = inputs[slot.source] ?? 0;
+    const srcVal = Math.max(-1, Math.min(1, Number.isFinite(srcRaw) ? srcRaw : 0));
+    const mod = srcVal * amt;
+
+    if (slot.target === 'cutoff') {
+      cutoffOctaves += mod * 3; // +/- 3 octaves max per unity slot
+    } else if (slot.target === 'resonance') {
+      resonanceDelta += mod * 10;
+    } else if (slot.target === 'detune') {
+      detuneDelta += mod * 50;
+    } else if (slot.target === 'subMix') {
+      subMixDelta += mod * 0.5;
+    }
+  }
+
+  return {
+    cutoffHz: Math.round(Math.max(60, Math.min(18000, safe.cutoff * Math.pow(2, cutoffOctaves))) * 100) / 100,
+    resonance: Math.round(Math.max(0.1, Math.min(20, safe.resonance + resonanceDelta)) * 100) / 100,
+    detuneCents: Math.round(Math.max(0, Math.min(100, safe.detune + detuneDelta)) * 100) / 100,
+    subMix: Math.round(Math.max(0, Math.min(1, safe.subMix + subMixDelta)) * 1000) / 1000,
   };
 }
