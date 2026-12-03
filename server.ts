@@ -4,7 +4,11 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
-import { stampProjectSchemaVersion } from './src/services/projectSchema';
+import {
+  applyClipMediaRelinks,
+  findMissingProjectMedia,
+  stampProjectSchemaVersion,
+} from './src/services/projectSchema';
 import {
   atomicSaveProjectFiles,
   buildProjectMediaIndex,
@@ -875,6 +879,46 @@ async function startServer() {
       const rebuild = req.query.rebuild === 'true';
       const index = rebuild ? buildProjectMediaIndex(projDir, id) : readOrBuildProjectMediaIndex(projDir, id);
       res.json({ index });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Missing media detection & relink workflow
+  app.get('/api/projects/:id/missing-media', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const { project } = loadProjectWithRecovery(projDir, id);
+      const audioDir = resolveSafePath(projDir, 'audio');
+      const projectFiles = new Set(fs.existsSync(audioDir) ? fs.readdirSync(audioDir) : []);
+      const libraryFiles = new Set(fs.existsSync(LIBRARY_ROOT) ? fs.readdirSync(LIBRARY_ROOT) : []);
+      res.json(findMissingProjectMedia(project, projectFiles, libraryFiles));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/relink-media', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const relinks = Array.isArray(req.body?.relinks) ? req.body.relinks : [];
+      const { project } = loadProjectWithRecovery(projDir, id);
+      const audioDir = resolveSafePath(projDir, 'audio');
+      const projectFiles = new Set(fs.existsSync(audioDir) ? fs.readdirSync(audioDir) : []);
+      const libraryFiles = new Set(fs.existsSync(LIBRARY_ROOT) ? fs.readdirSync(LIBRARY_ROOT) : []);
+      const result = applyClipMediaRelinks(project, relinks, projectFiles, libraryFiles);
+      const saved = atomicSaveProjectFiles(projDir, id, result.project);
+      res.json({ project: saved, relinkedCount: result.relinkedCount });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

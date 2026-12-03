@@ -354,6 +354,27 @@ export interface MediaAssetIndex {
   entries: MediaAssetIndexEntry[];
 }
 
+export interface MissingMediaItem {
+  trackId: string;
+  trackName: string;
+  clipId: string;
+  clipName: string;
+  fileName: string;
+  sourceType: 'project' | 'library';
+}
+
+export interface MissingMediaReport {
+  projectId: string;
+  missingCount: number;
+  missing: MissingMediaItem[];
+}
+
+export interface RelinkMediaEntry {
+  clipId: string;
+  newFileName: string;
+  newSourceType?: 'project' | 'library';
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
