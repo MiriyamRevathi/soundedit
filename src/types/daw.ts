@@ -1096,3 +1096,17 @@ export interface PianoRollQuantizeConfig {
   quantizeDuration: boolean;
 }
 
+export type MidiExpressionTarget = 'velocity' | 'aftertouch' | 'brightness' | 'expression';
+
+export interface MidiExpressionPoint {
+  beat: number;
+  value: number; // normalized 0..1
+}
+
+export interface MidiExpressionLane {
+  id: string;
+  target: MidiExpressionTarget;
+  enabled: boolean;
+  points: MidiExpressionPoint[];
+}
+

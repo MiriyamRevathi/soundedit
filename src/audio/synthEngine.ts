@@ -1,5 +1,6 @@
 import type {
   MidiControlEvent,
+  MidiExpressionLane,
   MidiNote,
   MidiNoteValidationResult,
   MidiPitchBendEvent,
@@ -492,4 +493,85 @@ export function quantizeMidiNotes(
     }
     return { ...note, startBeat, durationBeats };
   });
+}
+
+/**
+ * Scales and offsets MIDI note velocities cleanly inside [0.01, 1.0].
+ */
+export function scaleNoteVelocities(
+  notes: MidiNote[],
+  scale: number = 1,
+  offset: number = 0
+): MidiNote[] {
+  return notes.map((n) => ({
+    ...n,
+    velocity: Math.round(clampMidiVelocity(n.velocity * scale + offset) * 10000) / 10000,
+  }));
+}
+
+/**
+ * Applies a linear crescendo/decrescendo velocity ramp across a beat window.
+ */
+export function applyVelocityRamp(
+  notes: MidiNote[],
+  startBeat: number,
+  endBeat: number,
+  fromVel: number,
+  toVel: number
+): MidiNote[] {
+  const span = Math.max(1e-6, endBeat - startBeat);
+  return notes.map((n) => {
+    if (n.startBeat < startBeat || n.startBeat > endBeat) return n;
+    const t = Math.max(0, Math.min(1, (n.startBeat - startBeat) / span));
+    const v = clampMidiVelocity(fromVel + (toVel - fromVel) * t);
+    return { ...n, velocity: Math.round(v * 10000) / 10000 };
+  });
+}
+
+/**
+ * Deterministically humanizes MIDI note velocities using a seeded PRNG.
+ */
+export function humanizeNoteVelocities(
+  notes: MidiNote[],
+  amount: number = 0.08,
+  seed: number = 1337
+): MidiNote[] {
+  let state = seed >>> 0;
+  const clampedAmount = Math.max(0, Math.min(0.5, amount));
+  return notes.map((n) => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    const unit = (state / 0xffffffff) * 2 - 1;
+    const vel = clampMidiVelocity(n.velocity + unit * clampedAmount);
+    return { ...n, velocity: Math.round(vel * 10000) / 10000 };
+  });
+}
+
+/**
+ * Evaluates piecewise linear MIDI expression curve values in [0, 1] at a given beat.
+ */
+export function evaluateMidiExpressionAtBeat(
+  lane: MidiExpressionLane,
+  beat: number,
+  fallbackValue: number = 0.5
+): number {
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : fallbackValue));
+  if (!lane.enabled || lane.points.length === 0) return clamp01(fallbackValue);
+
+  const sorted = [...lane.points].sort((a, b) => a.beat - b.beat);
+  const safeBeat = Math.max(0, Number.isFinite(beat) ? beat : 0);
+  if (safeBeat <= sorted[0].beat) return clamp01(sorted[0].value);
+  const last = sorted[sorted.length - 1];
+  if (safeBeat >= last.beat) return clamp01(last.value);
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (safeBeat >= a.beat && safeBeat <= b.beat) {
+      const span = b.beat - a.beat;
+      if (span <= 0) return clamp01(b.value);
+      const t = (safeBeat - a.beat) / span;
+      return Math.round(clamp01(a.value + (b.value - a.value) * t) * 10000) / 10000;
+    }
+  }
+  return clamp01(fallbackValue);
 }
