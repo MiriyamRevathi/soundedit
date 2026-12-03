@@ -1,4 +1,7 @@
 import type {
+  EffectBypassKeyframe,
+  EffectChainSlot,
+  EffectSlotId,
   MixerBusKind,
   MixerBusNode,
   SendRouteConfig,
@@ -133,4 +136,60 @@ export function computeSendContribution(
   const sendGain = Math.max(0, Math.min(1.5, send.level));
   const returnGain = returnBus ? Math.max(0, Math.min(1.5, returnBus.volume)) : 1.0;
   return Math.round(tapGain * sendGain * returnGain * 10000) / 10000;
+}
+
+export const DEFAULT_EFFECT_CHAIN_ORDER: EffectSlotId[] = [
+  'eq',
+  'compressor',
+  'distortion',
+  'chorus',
+  'delay',
+  'reverb',
+];
+
+export function createDefaultEffectChain(): EffectChainSlot[] {
+  return DEFAULT_EFFECT_CHAIN_ORDER.map((slotId) => ({
+    slotId,
+    bypassed: false,
+    wetMix: 1.0,
+  }));
+}
+
+/**
+ * Reorders an insert effect chain cleanly without mutating the source array.
+ */
+export function reorderEffectChain(
+  chain: EffectChainSlot[],
+  fromIndex: number,
+  toIndex: number
+): EffectChainSlot[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= chain.length ||
+    toIndex < 0 ||
+    toIndex >= chain.length ||
+    fromIndex === toIndex
+  ) {
+    return [...chain];
+  }
+  const next = [...chain];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+/**
+ * Evaluates step-wise bypass state for an insert slot at playhead timeSec.
+ */
+export function evaluateEffectBypassAtTime(
+  keyframes: EffectBypassKeyframe[],
+  slotId: EffectSlotId,
+  timeSec: number,
+  fallbackBypass: boolean = false
+): boolean {
+  const relevant = keyframes
+    .filter((k) => k.slotId === slotId && k.timeSec <= timeSec)
+    .sort((a, b) => a.timeSec - b.timeSec);
+  if (relevant.length === 0) return fallbackBypass;
+  return relevant[relevant.length - 1].bypassed;
 }
