@@ -3,6 +3,8 @@ import type {
   CompRegionSegment,
   CountInBeatEvent,
   CountInConfig,
+  InputCalibrationReport,
+  InputCalibrationStatus,
   InputMonitorConfig,
   MicPermissionState,
   MonitorLatencyHint,
@@ -813,4 +815,75 @@ export function recoverInterruptedRecordingChunks(chunks: Uint8Array[]): Uint8Ar
     offset += chunk.byteLength;
   }
   return out;
+}
+
+/**
+ * Recommends input gain trim (dB) to center peak recording levels around -12 dBFS.
+ */
+export function recommendInputTrimDb(report: Pick<InputCalibrationReport, 'peakDb'>): number {
+  if (!Number.isFinite(report.peakDb) || report.peakDb <= -59.9) return 18;
+  const targetPeakDb = -12;
+  const rawTrim = targetPeakDb - report.peakDb;
+  return Math.round(Math.max(-24, Math.min(24, rawTrim)) * 10) / 10;
+}
+
+/**
+ * Analyzes an input PCM window for calibration headroom, RMS level, and digital clipping.
+ */
+export function analyzeInputCalibration(
+  samples: Float32Array,
+  clipThreshold: number = 0.98
+): InputCalibrationReport {
+  if (samples.length === 0) {
+    return {
+      peakDb: -60,
+      rmsDb: -60,
+      headroomDb: 60,
+      clippedSamples: 0,
+      status: 'too-quiet',
+      recommendedTrimDb: 18,
+      alertMessage: 'No input signal detected.',
+    };
+  }
+
+  let peak = 0;
+  let sumSq = 0;
+  let clippedSamples = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (!Number.isFinite(s)) continue;
+    const abs = Math.abs(s);
+    if (abs > peak) peak = abs;
+    sumSq += s * s;
+    if (abs >= clipThreshold) clippedSamples++;
+  }
+
+  const rms = Math.sqrt(sumSq / samples.length);
+  const peakDb = peak > 1e-6 ? Math.max(-60, Math.round(20 * Math.log10(peak) * 10) / 10) : -60;
+  const rmsDb = rms > 1e-6 ? Math.max(-60, Math.round(20 * Math.log10(rms) * 10) / 10) : -60;
+  const headroomDb = Math.round((0 - peakDb) * 10) / 10;
+
+  let status: InputCalibrationStatus = 'optimal';
+  let alertMessage: string | null = null;
+  if (clippedSamples > 0 || peakDb >= -0.5) {
+    status = 'clipping';
+    alertMessage = `Input clipping detected (${clippedSamples} peak samples). Reduce preamp gain.`;
+  } else if (peakDb >= -3) {
+    status = 'hot';
+    alertMessage = 'Input signal is running hot (< 3 dB headroom). Consider lowering input trim.';
+  } else if (peakDb < -36) {
+    status = 'too-quiet';
+    alertMessage = 'Input signal is very low; increase preamp or microphone proximity.';
+  }
+
+  const recommendedTrimDb = recommendInputTrimDb({ peakDb });
+  return {
+    peakDb,
+    rmsDb,
+    headroomDb,
+    clippedSamples,
+    status,
+    recommendedTrimDb,
+    alertMessage,
+  };
 }

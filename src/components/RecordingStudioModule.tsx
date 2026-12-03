@@ -593,6 +593,19 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
             <span className="font-mono tabular-nums text-xs text-[#F8F7FA] w-16 text-right">
               {inputPeakDb <= -59 ? '-∞' : `${inputPeakDb.toFixed(1)} dB`}
             </span>
+            {inputPeakDb >= -1.0 ? (
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[#FB7185]/20 border border-[#FB7185]/50 text-[#FDA4AF]">
+                CLIP
+              </span>
+            ) : inputPeakDb >= -4.0 ? (
+              <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                HOT
+              </span>
+            ) : (
+              <span className="text-[10px] font-medium uppercase px-2 py-0.5 rounded bg-[#1E1D26] text-[#A8A2B8]">
+                OK
+              </span>
+            )}
           </div>
         </div>
 

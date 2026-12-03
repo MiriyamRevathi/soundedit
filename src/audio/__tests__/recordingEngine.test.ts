@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   InputMonitorController,
   RecordingChunkAccumulator,
+  analyzeInputCalibration,
   assembleCompChannels,
   buildAudioCaptureConstraints,
   calculateRecordingPreRollOffset,
@@ -16,6 +17,7 @@ import {
   evaluatePunchGate,
   negotiateRecordingFormat,
   queryMicPermissionState,
+  recommendInputTrimDb,
   recoverInterruptedRecordingChunks,
   resolveSelectedInputDeviceId,
   selectCompRegion,
@@ -330,5 +332,25 @@ describe('Phase 4 recordingEngine — PR 038 recording interruption recovery', (
     const header = String.fromCharCode(...result.payload.slice(0, 4));
     assert.equal(header, 'RIFF');
     assert.equal(recoverInterruptedRecordingChunks([new Uint8Array(0)]).byteLength, 0);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 039 level calibration and clipping alerts', () => {
+  it('detects clipping, optimal levels, and too-quiet inputs with trim recommendations', () => {
+    const quiet = analyzeInputCalibration(new Float32Array([0.001, -0.002, 0.0015]));
+    assert.equal(quiet.status, 'too-quiet');
+    assert.equal(quiet.clippedSamples, 0);
+    assert.ok(quiet.recommendedTrimDb > 0);
+
+    const optimal = analyzeInputCalibration(new Float32Array([0.25, -0.25, 0.12, -0.12]));
+    assert.equal(optimal.status, 'optimal');
+    assert.equal(optimal.clippedSamples, 0);
+    assert.equal(optimal.alertMessage, null);
+
+    const clipped = analyzeInputCalibration(new Float32Array([0.99, -1.0, 0.4, 0.995]));
+    assert.equal(clipped.status, 'clipping');
+    assert.equal(clipped.clippedSamples, 3);
+    assert.ok(clipped.alertMessage);
+    assert.ok(recommendInputTrimDb({ peakDb: 0 }) < 0);
   });
 });
