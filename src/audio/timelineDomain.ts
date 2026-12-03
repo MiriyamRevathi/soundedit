@@ -13,6 +13,7 @@ import type {
   ProjectData,
   TimecodeParts,
   TimelineRangeSelection,
+  TimelineSerializationSnapshot,
   TrackGroup,
 } from '../types/daw';
 
@@ -664,4 +665,71 @@ export function evaluateAutomationLaneAtTime(
     }
   }
   return clampAutomationValue(lane.target, fallbackValue);
+}
+
+export function serializeTimelineState(
+  project: Pick<
+    ProjectData,
+    'schemaVersion' | 'bpm' | 'timeSignature' | 'loopEnabled' | 'loopStart' | 'loopEnd' | 'groups' | 'tracks'
+  >
+): string {
+  const snapshot: TimelineSerializationSnapshot = {
+    schemaVersion: project.schemaVersion ?? 2,
+    bpm: normalizeBpm(project.bpm),
+    timeSignature: [project.timeSignature[0] || 4, project.timeSignature[1] || 4],
+    loopEnabled: Boolean(project.loopEnabled),
+    loopStart: Math.max(0, Number(project.loopStart) || 0),
+    loopEnd: Math.max(0.5, Number(project.loopEnd) || 8),
+    groups: project.groups.map((g) => ({ ...g })),
+    tracks: project.tracks.map((t) => ({
+      ...t,
+      clips: t.clips.map((c) => ({
+        ...c,
+        ...(c.edits ? { edits: { ...c.edits, editHistory: c.edits.editHistory ? [...c.edits.editHistory] : undefined } } : {}),
+      })),
+      ...(t.automationLanes
+        ? {
+            automationLanes: t.automationLanes.map((l) => ({
+              ...l,
+              points: l.points.map((p) => ({ ...p })),
+            })),
+          }
+        : {}),
+    })),
+  };
+  return JSON.stringify(snapshot, null, 2);
+}
+
+export function deserializeTimelineState(json: string): TimelineSerializationSnapshot {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error('Timeline JSON is malformed');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Timeline snapshot must be a JSON object');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!Array.isArray(obj.tracks)) {
+    throw new Error('Timeline snapshot requires a tracks array');
+  }
+
+  const ts = Array.isArray(obj.timeSignature) && obj.timeSignature.length === 2 ? obj.timeSignature : [4, 4];
+  const groups = Array.isArray(obj.groups) ? (obj.groups as TrackGroup[]) : [];
+
+  return {
+    schemaVersion: typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1,
+    bpm: normalizeBpm(Number(obj.bpm)),
+    timeSignature: [Number(ts[0]) || 4, Number(ts[1]) || 4],
+    loopEnabled: Boolean(obj.loopEnabled),
+    loopStart: Math.max(0, Number(obj.loopStart) || 0),
+    loopEnd: Math.max(0.5, Number(obj.loopEnd) || 8),
+    groups,
+    tracks: (obj.tracks as AudioTrack[]).map((t) => ({
+      ...t,
+      clips: Array.isArray(t.clips) ? t.clips : [],
+      ...(Array.isArray(t.automationLanes) ? { automationLanes: t.automationLanes } : {}),
+    })),
+  };
 }
