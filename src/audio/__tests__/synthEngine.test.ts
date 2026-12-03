@@ -1,13 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyVelocityRamp,
   computePitchBendSemitones,
+  evaluateMidiExpressionAtBeat,
   exportMidiNotesToSmfBytes,
+  humanizeNoteVelocities,
   normalizeMidiControlEvent,
   normalizeMidiSequence,
   parseSmfBytesToMidiNotes,
   quantizeBeatPosition,
   quantizeMidiNotes,
+  scaleNoteVelocities,
   snapDivisionToBeats,
   validateMidiNote,
 } from '../synthEngine.ts';
@@ -84,5 +88,40 @@ describe('Phase 7 synthEngine — PR 063 piano-roll quantization and snap settin
     );
     assert.equal(swung[0].startBeat, 0.3); // 0.25 + 0.2 * 0.25
     assert.equal(swung[0].durationBeats, 0.25);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 064 note velocity and expression lanes', () => {
+  it('scales, ramps, humanizes velocities deterministically and interpolates expression curves', () => {
+    const seq = [
+      { id: 'v1', pitch: 60, startBeat: 0, durationBeats: 0.5, velocity: 0.5 },
+      { id: 'v2', pitch: 62, startBeat: 1, durationBeats: 0.5, velocity: 0.5 },
+      { id: 'v3', pitch: 64, startBeat: 2, durationBeats: 0.5, velocity: 0.5 },
+    ];
+    const scaled = scaleNoteVelocities(seq, 0.5, 0.1);
+    assert.equal(scaled[0].velocity, 0.35);
+
+    const ramped = applyVelocityRamp(seq, 0, 2, 0.2, 1.0);
+    assert.equal(ramped[0].velocity, 0.2);
+    assert.equal(ramped[1].velocity, 0.6);
+    assert.equal(ramped[2].velocity, 1.0);
+
+    const h1 = humanizeNoteVelocities(seq, 0.1, 42);
+    const h2 = humanizeNoteVelocities(seq, 0.1, 42);
+    assert.deepEqual(h1, h2);
+
+    const expr = evaluateMidiExpressionAtBeat(
+      {
+        id: 'ex-1',
+        target: 'expression',
+        enabled: true,
+        points: [
+          { beat: 0, value: 0.2 },
+          { beat: 4, value: 1.0 },
+        ],
+      },
+      2
+    );
+    assert.equal(expr, 0.6);
   });
 });
