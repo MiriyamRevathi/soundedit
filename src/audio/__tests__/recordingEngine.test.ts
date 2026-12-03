@@ -354,3 +354,73 @@ describe('Phase 4 recordingEngine — PR 039 level calibration and clipping aler
     assert.ok(recommendInputTrimDb({ peakDb: 0 }) < 0);
   });
 });
+
+describe('Phase 4 recordingEngine — PR 040 recording workflow end-to-end integration', () => {
+  it('executes complete mocked recording lifecycle from device selection through punch, comping, recovery, and WAV export', async () => {
+    const sampleRate = 48000;
+    const permission = await queryMicPermissionState({
+      mediaDevices: { getUserMedia: async () => ({}) },
+      permissions: { query: async () => ({ state: 'granted' }) },
+    });
+    assert.equal(permission, 'granted');
+
+    const devices = await enumerateAudioInputDevices({
+      enumerateDevices: async () => [
+        { deviceId: 'usb-condenser', kind: 'audioinput', label: 'Studio USB Mic', groupId: 'g1' },
+      ],
+    });
+    const deviceId = resolveSelectedInputDeviceId(devices, 'usb-condenser');
+    assert.equal(deviceId, 'usb-condenser');
+    const constraints = buildAudioCaptureConstraints(deviceId, { sampleRate, channelCount: 1 });
+    assert.ok((constraints.audio as MediaTrackConstraints).deviceId);
+
+    const format = negotiateRecordingFormat('audio/webm;codecs=opus', (m) => m === 'audio/webm;codecs=opus', true);
+    assert.equal(format.fallbackMode, 'preferred');
+
+    const gainNode = { gain: { value: 0 }, connect() {}, disconnect() {} };
+    const monitor = new InputMonitorController({ enabled: true, gain: 0.75, latencyHint: 'interactive' });
+    monitor.attach({ createGain: () => gainNode, destination: {}, baseLatency: 0.003, outputLatency: 0.005 }, { connect() {}, disconnect() {} });
+    assert.equal(gainNode.gain.value, 0.75);
+
+    const countIn = computeCountInSchedule(120, '4/4', {
+      enabled: true,
+      bars: 1,
+      clickGain: 0.8,
+      accentDownbeat: true,
+    });
+    assert.equal(countIn.totalDurationSec, 2);
+
+    const punch = validatePunchRange({ enabled: true, punchInSec: 2, punchOutSec: 2.5, preRollSec: 1 });
+    assert.equal(punch.valid, true);
+    assert.equal(evaluatePunchGate(1.5, punch.normalized).state, 'pre-roll');
+    assert.equal(evaluatePunchGate(2.1, punch.normalized).shouldCapture, true);
+
+    const rawTake1 = new Float32Array(sampleRate).fill(0.25);
+    const trimmedTake1 = trimChannelDataToPunchWindow([rawTake1], sampleRate, 2, punch.normalized);
+    assert.equal(trimmedTake1[0].length, sampleRate * 0.5);
+
+    const cal = analyzeInputCalibration(trimmedTake1[0]);
+    assert.equal(cal.status, 'optimal');
+
+    const take1 = createTakeLane('rec-take-1', 1, trimmedTake1, sampleRate, 'Main Vocal');
+    const take2 = createTakeLane('rec-take-2', 2, [new Float32Array(sampleRate * 0.5).fill(0.4)], sampleRate, 'Alt Vocal');
+    const comp = selectCompRegion(selectCompRegion([], 'rec-take-1', 0, 0.5), 'rec-take-2', 0.25, 0.5);
+    assert.equal(validateCompSegments([take1, take2], comp).valid, true);
+
+    const compChannels = assembleCompChannels([take1, take2], comp, sampleRate, 0.001);
+    const acc = new RecordingChunkAccumulator('e2e-session', format.selectedMime, sampleRate);
+    acc.pushPcmFrameBlock(compChannels[0], 0.5);
+    acc.markInterrupted('tab-closed-recovery-check');
+    const recovered = acc.recover();
+    assert.equal(recovered.recovered, true);
+    assert.equal(recovered.mode, 'pcm-wav');
+
+    const wav = encodeFloatChannelsToWavBuffer(compChannels, sampleRate, 16);
+    const view = new Uint8Array(wav);
+    assert.equal(String.fromCharCode(...view.slice(0, 4)), 'RIFF');
+    assert.equal(String.fromCharCode(...view.slice(8, 12)), 'WAVE');
+
+    monitor.detach();
+    assert.equal(monitor.isAttached(), false);
+  });
+});
