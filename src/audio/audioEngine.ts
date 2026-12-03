@@ -8,6 +8,7 @@ import type {
   AudioEngineLifecycleState,
   AudioErrorCode,
   AudioFormatSpec,
+  AudioNodeGraphStats,
   AudioResourceOwner,
   AudioTrack,
   BufferOwnershipMode,
@@ -24,6 +25,98 @@ import { createDistortionCurve, createReverbImpulse } from './dspEffects';
 const MAX_ERROR_LOG_ENTRIES = 50;
 export const DEFAULT_BUFFER_MEMORY_BUDGET_BYTES = 256 * 1024 * 1024;
 export const MIN_SAMPLE_RATE = 8000;
+
+export interface ConnectableAudioNode {
+  connect(destinationNode: AudioNode, output?: number, input?: number): AudioNode | void;
+  disconnect(): void;
+}
+
+export function safeDisconnectNode(node: { disconnect?: () => void } | null | undefined): boolean {
+  if (!node || typeof node.disconnect !== 'function') return false;
+  try {
+    node.disconnect();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class AudioNodeConnectionManager {
+  private nodeIds = new WeakMap<object, number>();
+  private nextId = 1;
+  private edgesByKey = new Map<string, { owner: string; from: ConnectableAudioNode; to: AudioNode }>();
+  private disconnectedCount = 0;
+
+  private getNodeId(node: object): number {
+    let id = this.nodeIds.get(node);
+    if (id === undefined) {
+      id = this.nextId++;
+      this.nodeIds.set(node, id);
+    }
+    return id;
+  }
+
+  connectOnce(
+    owner: string,
+    from: ConnectableAudioNode,
+    to: AudioNode,
+    outputIndex?: number,
+    inputIndex?: number
+  ): boolean {
+    const key = `${owner}:${this.getNodeId(from)}->${this.getNodeId(to)}:${outputIndex ?? 0}:${inputIndex ?? 0}`;
+    if (this.edgesByKey.has(key)) {
+      return false;
+    }
+    if (outputIndex !== undefined && inputIndex !== undefined) {
+      from.connect(to, outputIndex, inputIndex);
+    } else if (outputIndex !== undefined) {
+      from.connect(to, outputIndex);
+    } else {
+      from.connect(to);
+    }
+    this.edgesByKey.set(key, { owner, from, to });
+    return true;
+  }
+
+  disconnectOwner(owner: string): number {
+    const seenNodes = new Set<ConnectableAudioNode>();
+    let removedEdges = 0;
+    for (const [key, edge] of Array.from(this.edgesByKey.entries())) {
+      if (edge.owner === owner) {
+        seenNodes.add(edge.from);
+        this.edgesByKey.delete(key);
+        removedEdges++;
+      }
+    }
+    for (const node of seenNodes) {
+      if (safeDisconnectNode(node)) {
+        this.disconnectedCount++;
+      }
+    }
+    return removedEdges;
+  }
+
+  clear(): void {
+    const seenNodes = new Set<ConnectableAudioNode>();
+    for (const edge of this.edgesByKey.values()) {
+      seenNodes.add(edge.from);
+    }
+    this.edgesByKey.clear();
+    for (const node of seenNodes) {
+      if (safeDisconnectNode(node)) {
+        this.disconnectedCount++;
+      }
+    }
+  }
+
+  getEdgeCount(): number {
+    return this.edgesByKey.size;
+  }
+
+  getDisconnectedCount(): number {
+    return this.disconnectedCount;
+  }
+}
 
 export function estimateAudioBufferBytes(buffer: Pick<AudioBuffer, 'length' | 'numberOfChannels'>): number {
   const frames = Number.isFinite(buffer.length) ? Math.max(0, buffer.length) : 0;
@@ -202,7 +295,8 @@ interface MasterGraphNodes {
 function buildTrackChain(
   ctx: BaseAudioContext,
   track: AudioTrack,
-  destination: AudioNode
+  destination: AudioNode,
+  connectionManager?: AudioNodeConnectionManager
 ): TrackGraphNodes {
   const input = ctx.createGain();
   const fxGain = ctx.createGain();
@@ -307,7 +401,12 @@ function buildTrackChain(
   distSum.connect(reverbConvolver).connect(reverbWet).connect(postFxSum);
 
   // Output strip
-  postFxSum.connect(panner).connect(fader).connect(analyser).connect(destination);
+  postFxSum.connect(panner).connect(fader).connect(analyser);
+  if (connectionManager) {
+    connectionManager.connectOnce(`track:${track.id}`, analyser, destination);
+  } else {
+    analyser.connect(destination);
+  }
 
   return {
     input,
@@ -353,7 +452,11 @@ function applyCompressorParams(
   node.knee.value = cfg.knee ?? 10;
 }
 
-function buildMasterChain(ctx: BaseAudioContext, master: MasterSettings): MasterGraphNodes {
+function buildMasterChain(
+  ctx: BaseAudioContext,
+  master: MasterSettings,
+  connectionManager?: AudioNodeConnectionManager
+): MasterGraphNodes {
   const input = ctx.createGain();
   const bypassDirect = ctx.createGain();
   const processedGain = ctx.createGain();
@@ -408,7 +511,11 @@ function buildMasterChain(ctx: BaseAudioContext, master: MasterSettings): Master
   processedGain.gain.value = master.bypass ? 0 : 1;
 
   // Metering & destination
-  masterFader.connect(ctx.destination);
+  if (connectionManager) {
+    connectionManager.connectOnce('master', masterFader, ctx.destination);
+  } else {
+    masterFader.connect(ctx.destination);
+  }
   masterFader.connect(spectrumAnalyser);
   masterFader.connect(splitter);
   splitter.connect(analyserL, 0);
@@ -520,6 +627,7 @@ export class SoundForgeAudioEngine {
   private bufferOwnership = new Map<string, BufferOwnershipRecord>();
   private bufferMemoryBudgetBytes = DEFAULT_BUFFER_MEMORY_BUDGET_BYTES;
   private bufferEvictionCount = 0;
+  private connectionManager = new AudioNodeConnectionManager();
   private trackGraphs = new Map<string, TrackGraphNodes>();
   private masterGraph: MasterGraphNodes | null = null;
   private activeSources: AudioBufferSourceNode[] = [];
@@ -657,7 +765,7 @@ export class SoundForgeAudioEngine {
         compressor: { enabled: false, threshold: -14, ratio: 2, attack: 0.015, release: 0.2 },
         limiter: { enabled: true, ceilingDb: -0.5, release: 0.08 },
       };
-      this.masterGraph = buildMasterChain(ctx, fallbackMaster);
+      this.masterGraph = buildMasterChain(ctx, fallbackMaster, this.connectionManager);
     }
     return this.masterGraph.input;
   }
@@ -820,13 +928,52 @@ export class SoundForgeAudioEngine {
     this.metronomeEnabled = enabled;
   }
 
+  getNodeGraphStats(): AudioNodeGraphStats {
+    return {
+      trackCount: this.trackGraphs.size,
+      edgeCount: this.connectionManager.getEdgeCount(),
+      hasMaster: this.masterGraph !== null,
+      disconnectedCount: this.connectionManager.getDisconnectedCount(),
+    };
+  }
+
+  private disconnectTrackNodes(trackId: string, graph: TrackGraphNodes): void {
+    this.connectionManager.disconnectOwner(`track:${trackId}`);
+    const nodes: Array<{ disconnect?: () => void }> = [
+      graph.input,
+      graph.fxGain,
+      graph.highPass,
+      graph.lowPass,
+      ...graph.eqFilters,
+      graph.compressor,
+      graph.distDry,
+      graph.distWet,
+      graph.shaper,
+      graph.delayNode,
+      graph.delayFeedback,
+      graph.delayWet,
+      graph.echoNode,
+      graph.echoDamping,
+      graph.echoFeedback,
+      graph.echoWet,
+      graph.reverbConvolver,
+      graph.reverbWet,
+      graph.panner,
+      graph.fader,
+      graph.analyser,
+    ];
+    for (const node of nodes) {
+      safeDisconnectNode(node);
+    }
+  }
+
   syncProjectGraph(project: ProjectData): void {
     this.currentProject = project;
     if (!this.ctx) return;
     const ctx = this.ctx;
 
     if (!this.masterGraph) {
-      this.masterGraph = buildMasterChain(ctx, project.master);
+      this.masterGraph = buildMasterChain(ctx, project.master, this.connectionManager);
     } else {
       this.updateMasterNodes(project.master);
     }
@@ -835,11 +982,7 @@ export class SoundForgeAudioEngine {
     const validIds = new Set(project.tracks.map((t) => t.id));
     for (const [id, graph] of this.trackGraphs.entries()) {
       if (!validIds.has(id)) {
-        try {
-          graph.fader.disconnect();
-        } catch {
-          // ignore
-        }
+        this.disconnectTrackNodes(id, graph);
         this.trackGraphs.delete(id);
       }
     }
@@ -847,7 +990,7 @@ export class SoundForgeAudioEngine {
     for (const track of project.tracks) {
       let graph = this.trackGraphs.get(track.id);
       if (!graph) {
-        graph = buildTrackChain(ctx, track, this.masterGraph.input);
+        graph = buildTrackChain(ctx, track, this.masterGraph.input, this.connectionManager);
         this.trackGraphs.set(track.id, graph);
       }
 
