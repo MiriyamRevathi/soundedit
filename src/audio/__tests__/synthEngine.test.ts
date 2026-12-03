@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BUILT_IN_SYNTH_PRESETS,
   MidiControllerTracker,
+  SynthVoiceAllocator,
   applyVelocityRamp,
   computeModulatedSynthTargets,
   computePitchBendSemitones,
@@ -187,5 +188,26 @@ describe('Phase 7 synthEngine — PR 067 oscillator and filter parameter modulat
     assert.ok(Math.abs(mod.cutoffHz - 2000) < 1);
     assert.equal(mod.detuneCents, 22.5);
     assert.equal(mod.subMix, base.subMix);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 068 polyphony and voice-stealing policies', () => {
+  it('enforces maxPolyphony with oldest, quietest, and releasing-first voice stealing', () => {
+    const oldest = new SynthVoiceAllocator(2, 'oldest');
+    oldest.allocate(60, 0.9, 100);
+    oldest.allocate(64, 0.4, 200);
+    const { stolen } = oldest.allocate(67, 0.8, 300);
+    assert.equal(stolen?.pitch, 60);
+    assert.equal(oldest.getActiveVoices().length, 2);
+
+    const quietest = new SynthVoiceAllocator(2, 'quietest');
+    quietest.allocate(60, 0.9, 100);
+    quietest.allocate(64, 0.25, 200);
+    const stolenQuiet = quietest.allocate(72, 0.8, 300).stolen;
+    assert.equal(stolenQuiet?.pitch, 64);
+
+    quietest.markReleasing(60);
+    const stolenReleasing = quietest.allocate(76, 0.5, 400).stolen;
+    assert.equal(stolenReleasing?.pitch, 60);
   });
 });
