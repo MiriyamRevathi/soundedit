@@ -1,4 +1,5 @@
 import type {
+  AutomationLane,
   CompressorBallisticsCoefficients,
   CompressorSettingsValidated,
   EffectBypassKeyframe,
@@ -12,7 +13,9 @@ import type {
   SidechainRouteConfig,
   SidechainValidationResult,
   TrackBusAssignment,
+  TrackVolumePanEvaluation,
 } from '../types/daw';
+import { evaluateAutomationLaneAtTime } from './timelineDomain';
 
 export const MASTER_BUS_ID = 'bus-master';
 
@@ -423,4 +426,48 @@ export function computeSidechainDuckGainLinear(
   const maxDuckDb = -Math.abs(route.depthDb);
   const clampedReductionDb = Math.max(maxDuckDb, Math.min(0, rawReductionDb));
   return Math.round(Math.pow(10, clampedReductionDb / 20) * 10000) / 10000;
+}
+
+/**
+ * Computes constant-power (-3 dB center) stereo L/R gains for pan in [-1, 1].
+ */
+export function computeEqualPowerStereoPanGains(pan: number): {
+  panLeftGain: number;
+  panRightGain: number;
+} {
+  const clamped = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+  const theta = ((clamped + 1) * Math.PI) / 4; // 0 (L) -> pi/4 (C) -> pi/2 (R)
+  return {
+    panLeftGain: Math.round(Math.cos(theta) * 100000) / 100000,
+    panRightGain: Math.round(Math.sin(theta) * 100000) / 100000,
+  };
+}
+
+/**
+ * Evaluates a track's automated volume, pan, and constant-power stereo gain pair at timeSec,
+ * delegating keyframe interpolation to timelineDomain.evaluateAutomationLaneAtTime.
+ */
+export function evaluateTrackVolumeAndPanAtTime(
+  baseVolume: number,
+  basePan: number,
+  lanes: AutomationLane[] | undefined,
+  timeSec: number
+): TrackVolumePanEvaluation {
+  const volumeLane = lanes?.find((l) => l.target === 'volume' && l.enabled);
+  const panLane = lanes?.find((l) => l.target === 'pan' && l.enabled);
+
+  const volume = volumeLane
+    ? evaluateAutomationLaneAtTime(volumeLane, timeSec, baseVolume)
+    : Math.max(0, Math.min(1.5, Number.isFinite(baseVolume) ? baseVolume : 1));
+  const pan = panLane
+    ? evaluateAutomationLaneAtTime(panLane, timeSec, basePan)
+    : Math.max(-1, Math.min(1, Number.isFinite(basePan) ? basePan : 0));
+
+  const { panLeftGain, panRightGain } = computeEqualPowerStereoPanGains(pan);
+  return {
+    volume: Math.round(volume * 10000) / 10000,
+    pan: Math.round(pan * 10000) / 10000,
+    panLeftGain,
+    panRightGain,
+  };
 }

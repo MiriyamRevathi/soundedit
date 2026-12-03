@@ -1006,3 +1006,10 @@ export interface SidechainValidationResult {
   errors: string[];
 }
 
+export interface TrackVolumePanEvaluation {
+  volume: number;
+  pan: number;
+  panLeftGain: number;
+  panRightGain: number;
+}
+

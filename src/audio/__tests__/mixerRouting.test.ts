@@ -7,11 +7,13 @@ import {
   computeBiquadMagnitudeDb,
   computeCompressorGainReductionDb,
   computeCompressorTimeCoefficients,
+  computeEqualPowerStereoPanGains,
   computeSendContribution,
   computeSidechainDuckGainLinear,
   createDefaultEffectChain,
   createMixerBus,
   evaluateEffectBypassAtTime,
+  evaluateTrackVolumeAndPanAtTime,
   removeTrackSend,
   reorderEffectChain,
   resolveTrackEffectiveRoute,
@@ -20,6 +22,7 @@ import {
   validateEqBandParams,
   validateSidechainRoute,
 } from '../mixerRouting.ts';
+import { createAutomationLane, upsertAutomationPoint } from '../timelineDomain.ts';
 
 describe('Phase 6 mixerRouting — PR 051 explicit mixer bus routing model', () => {
   it('routes tracks cleanly through submix buses to Master Out with gain/mute propagation', () => {
@@ -177,5 +180,29 @@ describe('Phase 6 mixerRouting — PR 056 sidechain routing foundation', () => {
     assert.equal(computeSidechainDuckGainLinear(0.05, route), 1); // -26 dB < -20 dB
     const ducked = computeSidechainDuckGainLinear(0.5, route); // -6 dB -> 14 dB over
     assert.ok(ducked < 0.5 && ducked >= Math.pow(10, -12 / 20) - 1e-4);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 057 track automation for volume and pan', () => {
+  it('conserves equal-power pan law and interpolates automated volume/pan curves', () => {
+    for (const p of [-1, -0.5, 0, 0.5, 1]) {
+      const { panLeftGain, panRightGain } = computeEqualPowerStereoPanGains(p);
+      const power = panLeftGain * panLeftGain + panRightGain * panRightGain;
+      assert.ok(Math.abs(power - 1) < 1e-4);
+    }
+
+    let volLane = createAutomationLane('t1', 'volume');
+    volLane = upsertAutomationPoint(volLane, 0, 0.2);
+    volLane = upsertAutomationPoint(volLane, 4, 1.0);
+
+    let panLane = createAutomationLane('t1', 'pan');
+    panLane = upsertAutomationPoint(panLane, 0, -1.0);
+    panLane = upsertAutomationPoint(panLane, 4, 1.0);
+
+    const mid = evaluateTrackVolumeAndPanAtTime(0.8, 0, [volLane, panLane], 2);
+    assert.equal(mid.volume, 0.6);
+    assert.equal(mid.pan, 0);
+    assert.ok(Math.abs(mid.panLeftGain - Math.SQRT1_2) < 1e-4);
+    assert.ok(Math.abs(mid.panRightGain - Math.SQRT1_2) < 1e-4);
   });
 });
