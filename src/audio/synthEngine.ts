@@ -1,4 +1,10 @@
-import type { MidiNote, SynthSettings } from '../types/daw';
+import type {
+  MidiControlEvent,
+  MidiNote,
+  MidiNoteValidationResult,
+  MidiPitchBendEvent,
+  SynthSettings,
+} from '../types/daw';
 
 export function midiNoteToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -147,3 +153,95 @@ export class SynthEngine {
 }
 
 export const synthEngine = new SynthEngine();
+
+export function clampMidiPitch(pitch: number): number {
+  if (!Number.isFinite(pitch)) return 60;
+  return Math.max(0, Math.min(127, Math.round(pitch)));
+}
+
+export function clampMidiVelocity(velocity: number): number {
+  if (!Number.isFinite(velocity)) return 0.8;
+  return Math.max(0.01, Math.min(1, velocity));
+}
+
+/**
+ * Validates and normalizes a MIDI note's pitch (0..127), velocity (0..1],
+ * startBeat (>= 0), and positive durationBeats.
+ */
+export function validateMidiNote(note: MidiNote): MidiNoteValidationResult {
+  const warnings: string[] = [];
+  const pitch = clampMidiPitch(note.pitch);
+  if (pitch !== note.pitch) warnings.push(`Pitch ${note.pitch} normalized to ${pitch}.`);
+
+  const velocity = clampMidiVelocity(note.velocity);
+  if (Math.abs(velocity - note.velocity) > 1e-6) {
+    warnings.push(`Velocity ${note.velocity} clamped to ${velocity}.`);
+  }
+
+  const startBeat = Number.isFinite(note.startBeat) && note.startBeat >= 0 ? note.startBeat : 0;
+  if (startBeat !== note.startBeat) warnings.push('Negative startBeat clamped to 0.');
+
+  const durationBeats =
+    Number.isFinite(note.durationBeats) && note.durationBeats >= 0.015625
+      ? note.durationBeats
+      : 0.25;
+  if (durationBeats !== note.durationBeats) {
+    warnings.push('Too-short or invalid durationBeats normalized to 0.25.');
+  }
+
+  return {
+    valid: warnings.length === 0,
+    sanitized: {
+      ...note,
+      pitch,
+      velocity,
+      startBeat,
+      durationBeats,
+    },
+    warnings,
+  };
+}
+
+/**
+ * Validates and clamps a MIDI Control Change (CC) event cleanly.
+ */
+export function normalizeMidiControlEvent(ev: MidiControlEvent): MidiControlEvent {
+  return {
+    ...ev,
+    ccNumber: Math.max(0, Math.min(127, Math.round(Number.isFinite(ev.ccNumber) ? ev.ccNumber : 1))),
+    value: Math.max(0, Math.min(127, Math.round(Number.isFinite(ev.value) ? ev.value : 0))),
+    beat: Number.isFinite(ev.beat) && ev.beat >= 0 ? ev.beat : 0,
+    channel: Math.max(0, Math.min(15, Math.round(Number.isFinite(ev.channel) ? ev.channel : 0))),
+  };
+}
+
+/**
+ * Normalizes a pitch bend event and converts 14-bit signed bend into semitone offset.
+ */
+export function computePitchBendSemitones(
+  ev: MidiPitchBendEvent,
+  bendRangeSemitones: number = 2
+): number {
+  const clampedVal = Math.max(-8192, Math.min(8191, Number.isFinite(ev.value) ? ev.value : 0));
+  const scale = clampedVal >= 0 ? clampedVal / 8191 : clampedVal / 8192;
+  return Math.round(scale * bendRangeSemitones * 10000) / 10000;
+}
+
+/**
+ * Sorts MIDI notes chronologically and removes exact same-pitch/same-beat duplicates.
+ */
+export function normalizeMidiSequence(notes: MidiNote[]): MidiNote[] {
+  const seen = new Set<string>();
+  const out: MidiNote[] = [];
+  const sorted = notes
+    .map((n) => validateMidiNote(n).sanitized)
+    .sort((a, b) => a.startBeat - b.startBeat || a.pitch - b.pitch);
+
+  for (const n of sorted) {
+    const key = `${n.pitch}:${Math.round(n.startBeat * 1000)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(n);
+  }
+  return out;
+}
