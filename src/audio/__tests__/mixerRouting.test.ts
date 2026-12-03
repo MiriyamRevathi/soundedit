@@ -15,6 +15,7 @@ import {
   createDefaultEffectChain,
   createInitialMeterBallistics,
   createMixerBus,
+  detectRoutingCycles,
   evaluateEffectBypassAtTime,
   evaluateTrackVolumeAndPanAtTime,
   removeTrackSend,
@@ -24,6 +25,7 @@ import {
   upsertTrackSend,
   validateCompressorSettings,
   validateEqBandParams,
+  validateMixerRoutingGraph,
   validateSidechainRoute,
 } from '../mixerRouting.ts';
 import { createAutomationLane, upsertAutomationPoint } from '../timelineDomain.ts';
@@ -266,5 +268,52 @@ describe('Phase 6 mixerRouting — PR 059 latency reporting and compensation des
     assert.equal(kickPdc?.compensationDelaySamples, 0);
     assert.equal(synthPdc?.compensationDelaySamples, 192);
     assert.equal(synthPdc?.compensationDelayMs, 4);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 060 mixer routing graph validation', () => {
+  it('validates clean DAG routing and detects cycles, dangling references, and unreachable buses', () => {
+    const master = buildDefaultMasterBus();
+    const drumBus = createMixerBus('bus-drums', 'Drums', 'submix', MASTER_BUS_ID);
+    const auxBus = createMixerBus('bus-rev', 'Reverb', 'aux', MASTER_BUS_ID);
+
+    const validResult = validateMixerRoutingGraph(
+      ['kick', 'bass'],
+      assignTrackOutputBus([], [master, drumBus], 'kick', 'bus-drums'),
+      [master, drumBus, auxBus],
+      [
+        {
+          id: 's1',
+          sourceId: 'kick',
+          returnBusId: 'bus-rev',
+          level: 0.4,
+          preFader: false,
+          muted: false,
+        },
+      ]
+    );
+    assert.equal(validResult.valid, true);
+    assert.equal(validResult.hasCycles, false);
+
+    // Inject bus cycle bus-a <-> bus-b
+    const busA = createMixerBus('bus-a', 'Bus A', 'submix', 'bus-b');
+    const busB = createMixerBus('bus-b', 'Bus B', 'submix', 'bus-a');
+    const cyclic = validateMixerRoutingGraph(['t1'], assignTrackOutputBus([], [master, busA, busB], 't1', 'bus-a'), [
+      master,
+      busA,
+      busB,
+    ]);
+    assert.equal(cyclic.valid, false);
+    assert.equal(cyclic.hasCycles, true);
+    assert.ok(cyclic.cycleNodes.includes('bus-a'));
+    assert.ok(cyclic.unreachableToMaster.includes('bus-a'));
+
+    const cycleOnly = detectRoutingCycles(
+      new Map([
+        ['a', ['b']],
+        ['b', ['a']],
+      ])
+    );
+    assert.equal(cycleOnly.hasCycles, true);
   });
 });

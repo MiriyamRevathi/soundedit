@@ -12,6 +12,7 @@ import type {
   MixerBusKind,
   MixerBusNode,
   PdcCompensationPlan,
+  RoutingGraphValidationResult,
   SendRouteConfig,
   SidechainRouteConfig,
   SidechainValidationResult,
@@ -613,5 +614,162 @@ export function computePluginDelayCompensation(
     maxPathLatencySamples,
     maxPathLatencyMs: Math.round((maxPathLatencySamples / safeRate) * 100000) / 100,
     tracks,
+  };
+}
+
+/**
+ * Detects directed cycles across a node adjacency map using DFS 3-color traversal.
+ */
+export function detectRoutingCycles(
+  adjacency: Map<string, string[]>
+): { hasCycles: boolean; cycleNodes: string[] } {
+  const color = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=visited
+  const cycleSet = new Set<string>();
+
+  const dfs = (node: string) => {
+    color.set(node, 1);
+    for (const next of adjacency.get(node) ?? []) {
+      const state = color.get(next) ?? 0;
+      if (state === 1) {
+        cycleSet.add(node);
+        cycleSet.add(next);
+      } else if (state === 0) {
+        dfs(next);
+      }
+    }
+    color.set(node, 2);
+  };
+
+  for (const node of adjacency.keys()) {
+    if ((color.get(node) ?? 0) === 0) {
+      dfs(node);
+    }
+  }
+  return { hasCycles: cycleSet.size > 0, cycleNodes: Array.from(cycleSet) };
+}
+
+/**
+ * Validates the complete mixer signal graph for acyclicity, valid track/bus/send/sidechain
+ * targets, and guaranteed reachability from every active node to Master Out.
+ */
+export function validateMixerRoutingGraph(
+  trackIds: string[],
+  assignments: TrackBusAssignment[],
+  buses: MixerBusNode[],
+  sends: SendRouteConfig[] = [],
+  sidechains: SidechainRouteConfig[] = []
+): RoutingGraphValidationResult {
+  const busIds = new Set(buses.map((b) => b.id));
+  const trackSet = new Set(trackIds);
+  const danglingReferences: string[] = [];
+  const errors: string[] = [];
+  const adjacency = new Map<string, string[]>();
+
+  const addEdge = (from: string, to: string) => {
+    const existing = adjacency.get(from) ?? [];
+    if (!existing.includes(to)) existing.push(to);
+    adjacency.set(from, existing);
+  };
+
+  for (const id of trackIds) adjacency.set(id, []);
+  for (const bus of buses) {
+    adjacency.set(bus.id, []);
+    if (bus.outputBusId) {
+      if (!busIds.has(bus.outputBusId)) {
+        danglingReferences.push(`bus:${bus.id}->${bus.outputBusId}`);
+        errors.push(`Bus "${bus.id}" routes to missing output bus "${bus.outputBusId}".`);
+      } else {
+        addEdge(bus.id, bus.outputBusId);
+      }
+    }
+  }
+
+  for (const a of assignments) {
+    if (!trackSet.has(a.trackId)) {
+      danglingReferences.push(`track:${a.trackId}`);
+      errors.push(`Assignment references unknown track "${a.trackId}".`);
+    }
+    if (!busIds.has(a.outputBusId)) {
+      danglingReferences.push(`bus:${a.outputBusId}`);
+      errors.push(`Track "${a.trackId}" routes to missing bus "${a.outputBusId}".`);
+    } else if (trackSet.has(a.trackId)) {
+      addEdge(a.trackId, a.outputBusId);
+    }
+  }
+
+  // Tracks without explicit assignment default to MASTER_BUS_ID
+  for (const id of trackIds) {
+    if (!assignments.some((a) => a.trackId === id) && busIds.has(MASTER_BUS_ID)) {
+      addEdge(id, MASTER_BUS_ID);
+    }
+  }
+
+  for (const s of sends) {
+    if (!trackSet.has(s.sourceId) && !busIds.has(s.sourceId)) {
+      danglingReferences.push(`send:${s.id}:src:${s.sourceId}`);
+      errors.push(`Send "${s.id}" references missing source "${s.sourceId}".`);
+    }
+    if (!busIds.has(s.returnBusId)) {
+      danglingReferences.push(`send:${s.id}:ret:${s.returnBusId}`);
+      errors.push(`Send "${s.id}" references missing return bus "${s.returnBusId}".`);
+    } else if (trackSet.has(s.sourceId) || busIds.has(s.sourceId)) {
+      addEdge(s.sourceId, s.returnBusId);
+    }
+  }
+
+  for (const sc of sidechains) {
+    const scRes = validateSidechainRoute(sc, trackSet);
+    if (!scRes.valid) {
+      errors.push(...scRes.errors);
+    } else {
+      addEdge(sc.sourceTrackId, sc.targetTrackId);
+    }
+  }
+
+  const { hasCycles, cycleNodes } = detectRoutingCycles(adjacency);
+  if (hasCycles) {
+    errors.push(`Routing cycle detected involving nodes: ${cycleNodes.join(', ')}`);
+  }
+
+  const unreachableToMaster: string[] = [];
+  if (busIds.has(MASTER_BUS_ID)) {
+    const canReachMaster = (start: string): boolean => {
+      const seen = new Set<string>();
+      const stack = [start];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (cur === MASTER_BUS_ID) return true;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const nxt of adjacency.get(cur) ?? []) {
+          stack.push(nxt);
+        }
+      }
+      return false;
+    };
+
+    for (const id of trackIds) {
+      if (!canReachMaster(id)) unreachableToMaster.push(id);
+    }
+    for (const bus of buses) {
+      if (bus.id !== MASTER_BUS_ID && !canReachMaster(bus.id)) {
+        unreachableToMaster.push(bus.id);
+      }
+    }
+  } else {
+    errors.push(`Missing canonical Master bus "${MASTER_BUS_ID}".`);
+  }
+
+  if (unreachableToMaster.length > 0) {
+    errors.push(`Unreachable nodes from Master Out: ${unreachableToMaster.join(', ')}`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    hasCycles,
+    cycleNodes,
+    unreachableToMaster,
+    danglingReferences,
+    errors,
   };
 }
