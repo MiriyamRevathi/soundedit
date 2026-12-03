@@ -762,3 +762,15 @@ export interface RecordingSessionRecoverySnapshot {
   savedAt: string;
 }
 
+export type InputCalibrationStatus = 'too-quiet' | 'optimal' | 'hot' | 'clipping';
+
+export interface InputCalibrationReport {
+  peakDb: number;
+  rmsDb: number;
+  headroomDb: number;
+  clippedSamples: number;
+  status: InputCalibrationStatus;
+  recommendedTrimDb: number;
+  alertMessage: string | null;
+}
+
