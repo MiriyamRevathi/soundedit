@@ -750,3 +750,15 @@ export interface CompRegionSegment {
   endSec: number;
 }
 
+export interface RecordingSessionRecoverySnapshot {
+  sessionId: string;
+  mimeType: string;
+  sampleRate: number;
+  chunkCount: number;
+  totalBytes: number;
+  pcmFallbackFrames: number;
+  elapsedSec: number;
+  interruptedReason: string | null;
+  savedAt: string;
+}
+

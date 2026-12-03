@@ -11,8 +11,10 @@ import type {
   RecordingDeviceStatus,
   RecordingFormatCandidate,
   RecordingFormatNegotiation,
+  RecordingSessionRecoverySnapshot,
   TakeLaneEntry,
 } from '../types/daw';
+import { encodeFloatChannelsToWavBuffer } from './wavEncoder';
 
 export interface ClassifiedMediaDeviceError {
   permission: MicPermissionState;
@@ -697,6 +699,118 @@ export function assembleCompChannels(
         dst[frame] = src[frame] * gain;
       }
     }
+  }
+  return out;
+}
+
+/**
+ * Buffers encoded MediaRecorder chunks alongside optional PCM channel slices so
+ * device disconnection, tab errors, or aborted streams can recover partial takes cleanly.
+ */
+export class RecordingChunkAccumulator {
+  private readonly sessionId: string;
+  private readonly mimeType: string;
+  private readonly sampleRate: number;
+  private chunks: Uint8Array[] = [];
+  private pcmChunks: Float32Array[] = [];
+  private elapsedSec = 0;
+  private interruptedReason: string | null = null;
+
+  constructor(sessionId: string, mimeType: string = 'audio/webm', sampleRate: number = 44100) {
+    this.sessionId = sessionId;
+    this.mimeType = mimeType;
+    this.sampleRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  }
+
+  pushChunk(bytes: Uint8Array, elapsedSec?: number): void {
+    if (bytes.byteLength === 0) return;
+    this.chunks.push(bytes);
+    if (typeof elapsedSec === 'number' && Number.isFinite(elapsedSec)) {
+      this.elapsedSec = Math.max(this.elapsedSec, elapsedSec);
+    }
+  }
+
+  pushPcmFrameBlock(samples: Float32Array, elapsedSec?: number): void {
+    if (samples.length === 0) return;
+    this.pcmChunks.push(new Float32Array(samples));
+    if (typeof elapsedSec === 'number' && Number.isFinite(elapsedSec)) {
+      this.elapsedSec = Math.max(this.elapsedSec, elapsedSec);
+    }
+  }
+
+  markInterrupted(reason: string): RecordingSessionRecoverySnapshot {
+    this.interruptedReason = reason;
+    return this.getSnapshot();
+  }
+
+  getSnapshot(): RecordingSessionRecoverySnapshot {
+    const totalBytes = this.chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const pcmFallbackFrames = this.pcmChunks.reduce((sum, c) => sum + c.length, 0);
+    return {
+      sessionId: this.sessionId,
+      mimeType: this.mimeType,
+      sampleRate: this.sampleRate,
+      chunkCount: this.chunks.length,
+      totalBytes,
+      pcmFallbackFrames,
+      elapsedSec: Math.round(this.elapsedSec * 1000) / 1000,
+      interruptedReason: this.interruptedReason,
+      savedAt: new Date().toISOString(),
+    };
+  }
+
+  recover(): {
+    recovered: boolean;
+    mode: 'encoded-chunks' | 'pcm-wav' | 'empty';
+    payload: Uint8Array;
+    snapshot: RecordingSessionRecoverySnapshot;
+  } {
+    const snapshot = this.getSnapshot();
+    const consolidated = recoverInterruptedRecordingChunks(this.chunks);
+    if (consolidated.byteLength > 0) {
+      return {
+        recovered: true,
+        mode: 'encoded-chunks',
+        payload: consolidated,
+        snapshot,
+      };
+    }
+    if (snapshot.pcmFallbackFrames > 0) {
+      const merged = new Float32Array(snapshot.pcmFallbackFrames);
+      let offset = 0;
+      for (const block of this.pcmChunks) {
+        merged.set(block, offset);
+        offset += block.length;
+      }
+      const wavBuf = encodeFloatChannelsToWavBuffer([merged], this.sampleRate, 16);
+      return {
+        recovered: true,
+        mode: 'pcm-wav',
+        payload: new Uint8Array(wavBuf),
+        snapshot,
+      };
+    }
+    return {
+      recovered: false,
+      mode: 'empty',
+      payload: new Uint8Array(0),
+      snapshot,
+    };
+  }
+}
+
+/**
+ * Consolidates surviving non-empty byte chunks captured prior to an interruption.
+ */
+export function recoverInterruptedRecordingChunks(chunks: Uint8Array[]): Uint8Array {
+  const valid = chunks.filter((c) => c && c.byteLength > 0);
+  const totalBytes = valid.reduce((sum, c) => sum + c.byteLength, 0);
+  if (totalBytes === 0) return new Uint8Array(0);
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of valid) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return out;
 }
