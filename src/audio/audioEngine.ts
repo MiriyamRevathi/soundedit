@@ -1,4 +1,5 @@
 import type {
+  AudioCapabilityReport,
   AudioClip,
   AudioEngineLifecycleSnapshot,
   AudioEngineLifecycleState,
@@ -12,6 +13,60 @@ import type {
   TrackEffects,
 } from '../types/daw';
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
+
+export interface AudioEnvironmentLike {
+  AudioContext?: typeof AudioContext;
+  webkitAudioContext?: typeof AudioContext;
+  OfflineAudioContext?: typeof OfflineAudioContext;
+  navigator?: { mediaDevices?: { getUserMedia?: unknown } };
+}
+
+export function detectAudioCapabilities(
+  env: AudioEnvironmentLike | undefined = typeof window !== 'undefined' ? (window as unknown as AudioEnvironmentLike) : undefined
+): AudioCapabilityReport {
+  const hasStandardAudioContext = typeof env?.AudioContext === 'function';
+  const hasWebkitWebAudio = typeof env?.webkitAudioContext === 'function';
+  const hasWebAudio = hasStandardAudioContext || hasWebkitWebAudio;
+  const hasOfflineAudioContext = typeof env?.OfflineAudioContext === 'function';
+  const hasMediaDevices = typeof env?.navigator?.mediaDevices?.getUserMedia === 'function';
+
+  if (hasWebAudio) {
+    return {
+      supported: true,
+      mode: 'realtime',
+      hasWebAudio: true,
+      hasWebkitWebAudio,
+      hasOfflineAudioContext,
+      hasMediaDevices,
+      preferredSampleRate: 44100,
+      fallbackReason: hasMediaDevices ? null : 'Microphone capture unavailable (navigator.mediaDevices missing).',
+    };
+  }
+
+  if (hasOfflineAudioContext) {
+    return {
+      supported: true,
+      mode: 'offline-only',
+      hasWebAudio: false,
+      hasWebkitWebAudio: false,
+      hasOfflineAudioContext: true,
+      hasMediaDevices,
+      preferredSampleRate: 44100,
+      fallbackReason: 'Real-time AudioContext unavailable; falling back to offline rendering only.',
+    };
+  }
+
+  return {
+    supported: false,
+    mode: 'unsupported',
+    hasWebAudio: false,
+    hasWebkitWebAudio: false,
+    hasOfflineAudioContext: false,
+    hasMediaDevices,
+    preferredSampleRate: null,
+    fallbackReason: 'Web Audio API is not supported in this environment.',
+  };
+}
 
 export interface BufferOwnershipRecord {
   key: string;
@@ -366,9 +421,18 @@ export class SoundForgeAudioEngine {
     return this.bufferOwnership.get(key);
   }
 
+  getCapabilities(env?: AudioEnvironmentLike): AudioCapabilityReport {
+    return detectAudioCapabilities(env);
+  }
+
   ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const env = typeof window !== 'undefined' ? (window as unknown as AudioEnvironmentLike) : undefined;
+      const AudioCtx = env?.AudioContext ?? env?.webkitAudioContext;
+      if (typeof AudioCtx !== 'function') {
+        this.setLifecycleState('error');
+        throw new Error('Web Audio API AudioContext is unavailable in this environment');
+      }
       this.ctx = new AudioCtx();
       this.setLifecycleState(this.ctx.state === 'running' ? 'running' : 'ready');
     }

@@ -250,6 +250,19 @@ export interface AudioEngineLifecycleSnapshot {
   isPlaying: boolean;
 }
 
+export type AudioCapabilityMode = 'realtime' | 'offline-only' | 'unsupported';
+
+export interface AudioCapabilityReport {
+  supported: boolean;
+  mode: AudioCapabilityMode;
+  hasWebAudio: boolean;
+  hasWebkitWebAudio: boolean;
+  hasOfflineAudioContext: boolean;
+  hasMediaDevices: boolean;
+  preferredSampleRate: number | null;
+  fallbackReason: string | null;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
