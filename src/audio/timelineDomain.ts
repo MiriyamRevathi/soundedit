@@ -1,4 +1,11 @@
-import type { AudioClip, AudioTrack, ClipEditMetadata, ProjectData } from '../types/daw';
+import type {
+  AudioClip,
+  AudioTrack,
+  ClipCrossfadeSpec,
+  ClipEditMetadata,
+  CrossfadeCurve,
+  ProjectData,
+} from '../types/daw';
 
 export const MIN_CLIP_DURATION_SEC = 0.1;
 
@@ -193,4 +200,79 @@ export function applyClipNonDestructiveEdit(
 export function resetClipNonDestructiveEdits(clip: AudioClip): AudioClip {
   const { edits: _removed, ...rest } = clip;
   return { ...rest };
+}
+
+export function computeCrossfadeGainPair(
+  progress: number,
+  curve: CrossfadeCurve = 'equal-power'
+): [number, number] {
+  const t = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  if (curve === 'linear') {
+    return [1 - t, t];
+  }
+  const angle = t * (Math.PI / 2);
+  return [Math.cos(angle), Math.sin(angle)];
+}
+
+export function detectAdjacentClipOverlap(
+  left: AudioClip,
+  right: AudioClip
+): { overlapSec: number; startSec: number } | null {
+  const leftEnd = left.startTime + left.duration;
+  const rightEnd = right.startTime + right.duration;
+  const startSec = Math.max(left.startTime, right.startTime);
+  const endSec = Math.min(leftEnd, rightEnd);
+  if (endSec <= startSec) {
+    return null;
+  }
+  return {
+    overlapSec: roundMs(endSec - startSec),
+    startSec: roundMs(startSec),
+  };
+}
+
+export function applyCrossfadeBetweenClips(
+  clips: readonly AudioClip[],
+  leftClipId: string,
+  rightClipId: string,
+  requestedSec = 0.25,
+  curve: CrossfadeCurve = 'equal-power'
+): { clips: AudioClip[]; spec: ClipCrossfadeSpec } {
+  const left = clips.find((c) => c.id === leftClipId);
+  const right = clips.find((c) => c.id === rightClipId);
+  if (!left || !right) {
+    throw new Error('Both left and right clips must exist on the track to create a crossfade');
+  }
+  if (left.id === right.id) {
+    throw new Error('Cannot crossfade a clip with itself');
+  }
+
+  const orderedLeft = left.startTime <= right.startTime ? left : right;
+  const orderedRight = orderedLeft === left ? right : left;
+  const maxSafeFade = Math.min(orderedLeft.duration, orderedRight.duration) * 0.45;
+  const existing = detectAdjacentClipOverlap(orderedLeft, orderedRight);
+  const durationSec = roundMs(
+    Math.max(0.02, Math.min(maxSafeFade, existing ? existing.overlapSec : requestedSec))
+  );
+
+  const rightStart = existing ? orderedRight.startTime : Math.max(0, roundMs(orderedLeft.startTime + orderedLeft.duration - durationSec));
+  const spec: ClipCrossfadeSpec = {
+    leftClipId: orderedLeft.id,
+    rightClipId: orderedRight.id,
+    startSec: roundMs(rightStart),
+    durationSec,
+    curve,
+  };
+
+  const nextClips = clips.map((c) => {
+    if (c.id === orderedLeft.id) {
+      return { ...c, fadeOut: durationSec };
+    }
+    if (c.id === orderedRight.id) {
+      return { ...c, startTime: spec.startSec, fadeIn: durationSec };
+    }
+    return c;
+  });
+
+  return { clips: nextClips, spec };
 }

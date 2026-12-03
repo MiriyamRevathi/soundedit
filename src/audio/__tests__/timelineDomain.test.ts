@@ -8,10 +8,13 @@ import {
 } from '../../types/daw';
 import {
   applyClipNonDestructiveEdit,
+  applyCrossfadeBetweenClips,
   computeClipMovePatch,
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
+  computeCrossfadeGainPair,
   deleteClipFromTracks,
+  detectAdjacentClipOverlap,
   duplicateClipInTracks,
   MIN_CLIP_DURATION_SEC,
   resetClipNonDestructiveEdits,
@@ -124,5 +127,28 @@ describe('Non-destructive clip edit metadata (PR 023)', () => {
 
     const reset = resetClipNonDestructiveEdits(edited);
     assert.equal(reset.edits, undefined);
+  });
+});
+
+describe('Crossfade clip boundaries (PR 024)', () => {
+  it('computes equal-power and linear gain pairs and applies symmetric crossfade fades', () => {
+    const [outMid, inMid] = computeCrossfadeGainPair(0.5, 'equal-power');
+    assert.ok(Math.abs(outMid * outMid + inMid * inMid - 1) < 1e-6);
+    assert.deepEqual(computeCrossfadeGainPair(0.25, 'linear'), [0.75, 0.25]);
+
+    const c1 = makeClip({ id: 'c1', startTime: 0, duration: 2.0 });
+    const c2 = makeClip({ id: 'c2', startTime: 2.0, duration: 2.0 });
+    assert.equal(detectAdjacentClipOverlap(c1, c2), null);
+
+    const res = applyCrossfadeBetweenClips([c1, c2], 'c1', 'c2', 0.4, 'equal-power');
+    assert.equal(res.spec.durationSec, 0.4);
+    assert.equal(res.spec.startSec, 1.6);
+    assert.equal(res.clips[0].fadeOut, 0.4);
+    assert.equal(res.clips[1].fadeIn, 0.4);
+    assert.equal(res.clips[1].startTime, 1.6);
+
+    const overlap = detectAdjacentClipOverlap(res.clips[0], res.clips[1]);
+    assert.ok(overlap);
+    assert.equal(overlap.overlapSec, 0.4);
   });
 });
