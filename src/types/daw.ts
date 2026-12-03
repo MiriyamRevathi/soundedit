@@ -1151,3 +1151,13 @@ export interface SynthModulatedTargets {
   subMix: number;
 }
 
+export type VoiceStealingPolicy = 'oldest' | 'quietest' | 'lowest' | 'highest';
+
+export interface VoiceAllocationEntry {
+  voiceId: string;
+  pitch: number;
+  velocity: number;
+  startedAtMs: number;
+  releasing: boolean;
+}
+

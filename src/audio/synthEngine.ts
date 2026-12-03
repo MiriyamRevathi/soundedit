@@ -14,6 +14,8 @@ import {
   type SynthPresetPayload,
   type SynthPresetValidationResult,
   type SynthSettings,
+  type VoiceAllocationEntry,
+  type VoiceStealingPolicy,
 } from '../types/daw';
 
 export function midiNoteToFreq(midi: number): number {
@@ -836,4 +838,87 @@ export function computeModulatedSynthTargets(
     detuneCents: Math.round(Math.max(0, Math.min(100, safe.detune + detuneDelta)) * 100) / 100,
     subMix: Math.round(Math.max(0, Math.min(1, safe.subMix + subMixDelta)) * 1000) / 1000,
   };
+}
+
+/**
+ * Deterministic polyphonic synth voice allocator enforcing maxPolyphony
+ * with configurable stealing policies (preferring already-releasing voices first).
+ */
+export class SynthVoiceAllocator {
+  private readonly maxPolyphony: number;
+  private policy: VoiceStealingPolicy;
+  private voices: VoiceAllocationEntry[] = [];
+  private seq = 0;
+
+  constructor(maxPolyphony: number = 16, policy: VoiceStealingPolicy = 'oldest') {
+    this.maxPolyphony = Math.max(1, Math.min(64, Math.floor(maxPolyphony)));
+    this.policy = policy;
+  }
+
+  setPolicy(policy: VoiceStealingPolicy): void {
+    this.policy = policy;
+  }
+
+  allocate(
+    pitch: number,
+    velocity: number,
+    timestampMs: number = Date.now()
+  ): { allocated: VoiceAllocationEntry; stolen: VoiceAllocationEntry | null } {
+    const safePitch = clampMidiPitch(pitch);
+    const safeVel = clampMidiVelocity(velocity);
+    let stolen: VoiceAllocationEntry | null = null;
+
+    if (this.voices.length >= this.maxPolyphony) {
+      stolen = this.pickVictim();
+      if (stolen) {
+        this.voices = this.voices.filter((v) => v.voiceId !== stolen!.voiceId);
+      }
+    }
+
+    const allocated: VoiceAllocationEntry = {
+      voiceId: `v-${++this.seq}`,
+      pitch: safePitch,
+      velocity: safeVel,
+      startedAtMs: timestampMs,
+      releasing: false,
+    };
+    this.voices.push(allocated);
+    return { allocated, stolen };
+  }
+
+  markReleasing(pitch: number): void {
+    const p = clampMidiPitch(pitch);
+    for (const v of this.voices) {
+      if (v.pitch === p) v.releasing = true;
+    }
+  }
+
+  releaseVoice(voiceId: string): void {
+    this.voices = this.voices.filter((v) => v.voiceId !== voiceId);
+  }
+
+  getActiveVoices(): VoiceAllocationEntry[] {
+    return this.voices.map((v) => ({ ...v }));
+  }
+
+  private pickVictim(): VoiceAllocationEntry | null {
+    if (this.voices.length === 0) return null;
+    const releasingPool = this.voices.filter((v) => v.releasing);
+    const pool = releasingPool.length > 0 ? releasingPool : this.voices;
+
+    let candidate = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      const v = pool[i];
+      if (this.policy === 'oldest' && v.startedAtMs < candidate.startedAtMs) {
+        candidate = v;
+      } else if (this.policy === 'quietest' && v.velocity < candidate.velocity) {
+        candidate = v;
+      } else if (this.policy === 'lowest' && v.pitch < candidate.pitch) {
+        candidate = v;
+      } else if (this.policy === 'highest' && v.pitch > candidate.pitch) {
+        candidate = v;
+      }
+    }
+    return candidate;
+  }
 }
