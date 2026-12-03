@@ -882,3 +882,13 @@ export interface NoiseGateReport {
   gateTransitions: number;
 }
 
+export type StereoChannelMode = 'linked' | 'dual-mono' | 'mid-side';
+
+export interface ChannelProcessingOptions {
+  mode: StereoChannelMode;
+  midDb?: number;
+  sideDb?: number;
+  leftGainDb?: number;
+  rightGainDb?: number;
+}
+

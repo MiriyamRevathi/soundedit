@@ -2,12 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DSP_OPERATION_REGISTRY,
+  applyChannelProcessingPcm,
   applyFadePcm,
+  applyMidSideGainPcm,
   applyNoiseGatePcm,
   commitPreviewToPcm,
   crossfadePcmBuffers,
   deClickRegionPcm,
   deClickSpliceBoundary,
+  decodeMidSide,
+  encodeMidSide,
   evaluateFadeCurve,
   getDspOperationSpec,
   listDspOperations,
@@ -156,5 +160,34 @@ describe('Phase 5 dspEffects — PR 046 noise gate hysteresis and hold handling'
     assert.ok(Math.abs(gated.pcm.channels[0][10]) < 0.001);
     assert.ok(Math.abs(gated.pcm.channels[0][120]) > 0.45);
     assert.ok(Math.abs(gated.pcm.channels[0][295]) < 0.001);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 047 channel linking and mid-side processing', () => {
+  it('preserves sample values and energy through orthonormal M/S encode and decode', () => {
+    const left = new Float32Array([0.6, -0.4, 0.25, -0.8]);
+    const right = new Float32Array([0.2, 0.4, -0.25, -0.2]);
+    const { mid, side } = encodeMidSide(left, right);
+    const decoded = decodeMidSide(mid, side);
+
+    for (let i = 0; i < left.length; i++) {
+      assert.ok(Math.abs(decoded.left[i] - left[i]) < 1e-6);
+      assert.ok(Math.abs(decoded.right[i] - right[i]) < 1e-6);
+    }
+  });
+
+  it('collapses stereo width cleanly in mid-side mode and respects linked vs dual-mono gains', () => {
+    const src = {
+      sampleRate: 100,
+      channels: [new Float32Array([0.6, 0.4]), new Float32Array([-0.2, 0.4])],
+    };
+    const collapsed = applyMidSideGainPcm(src, 0, -60);
+    assert.ok(Math.abs(collapsed.channels[0][0] - collapsed.channels[1][0]) < 1e-5);
+
+    const linked = applyChannelProcessingPcm(src, { mode: 'linked', leftGainDb: -6, rightGainDb: 6 });
+    assert.ok(Math.abs(linked.channels[0][1] - linked.channels[1][1]) < 1e-6);
+
+    const dualMono = applyChannelProcessingPcm(src, { mode: 'dual-mono', leftGainDb: -6, rightGainDb: 0 });
+    assert.ok(dualMono.channels[1][1] > dualMono.channels[0][1]);
   });
 });

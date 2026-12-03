@@ -4,6 +4,7 @@
  */
 
 import type {
+  ChannelProcessingOptions,
   CrossfadeBlendResult,
   DeClickReport,
   DspOperationId,
@@ -18,6 +19,7 @@ import type {
   NormalizationOptions,
   NormalizationReport,
   PcmAudioData,
+  StereoChannelMode,
 } from '../types/daw';
 
 export function cloneAudioBuffer(ctx: BaseAudioContext, src: AudioBuffer): AudioBuffer {
@@ -582,6 +584,13 @@ export function previewDspOperation(
       },
       selection
     ).pcm.channels;
+  } else if (opId === 'mid-side') {
+    out.channels = applyMidSideGainPcm(
+      out,
+      Number(sanitized.midDb ?? 0),
+      Number(sanitized.sideDb ?? 0),
+      selection
+    ).channels;
   }
 
   return {
@@ -985,4 +994,108 @@ export function applyNoiseGatePcm(
     attenuatedFrames,
     gateTransitions,
   };
+}
+
+const SQRT1_2 = Math.SQRT1_2;
+
+/**
+ * Encodes stereo Left/Right signals into orthonormal Mid/Side channels:
+ * M = (L + R) * 1/sqrt(2), S = (L - R) * 1/sqrt(2), preserving total signal energy.
+ */
+export function encodeMidSide(
+  left: Float32Array,
+  right: Float32Array
+): { mid: Float32Array; side: Float32Array } {
+  const len = Math.min(left.length, right.length);
+  const mid = new Float32Array(len);
+  const side = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    mid[i] = (left[i] + right[i]) * SQRT1_2;
+    side[i] = (left[i] - right[i]) * SQRT1_2;
+  }
+  return { mid, side };
+}
+
+/**
+ * Decodes orthonormal Mid/Side channels back into stereo Left/Right.
+ */
+export function decodeMidSide(
+  mid: Float32Array,
+  side: Float32Array
+): { left: Float32Array; right: Float32Array } {
+  const len = Math.min(mid.length, side.length);
+  const left = new Float32Array(len);
+  const right = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    left[i] = (mid[i] + side[i]) * SQRT1_2;
+    right[i] = (mid[i] - side[i]) * SQRT1_2;
+  }
+  return { left, right };
+}
+
+/**
+ * Applies independent Mid (center) and Side (stereo width) gain trims to stereo PCM.
+ */
+export function applyMidSideGainPcm(
+  source: PcmAudioData,
+  midDb: number = 0,
+  sideDb: number = 0,
+  selection: DspSelectionWindow | null = null
+): PcmAudioData {
+  const out = clonePcmAudioData(source);
+  if (out.channels.length < 2) {
+    // Mono audio has zero side energy; apply only mid gain uniformly
+    const midGain = Math.pow(10, midDb / 20);
+    const totalFrames = out.channels[0]?.length ?? 0;
+    const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+    if (out.channels[0]) {
+      for (let i = startFrame; i < endFrame; i++) {
+        out.channels[0][i] = Math.max(-1, Math.min(1, out.channels[0][i] * midGain));
+      }
+    }
+    return out;
+  }
+
+  const left = out.channels[0];
+  const right = out.channels[1];
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(left.length, out.sampleRate, selection);
+  const midGain = Math.pow(10, midDb / 20);
+  const sideGain = sideDb <= -48 ? 0 : Math.pow(10, sideDb / 20);
+
+  for (let i = startFrame; i < endFrame; i++) {
+    const m = (left[i] + right[i]) * SQRT1_2 * midGain;
+    const s = (left[i] - right[i]) * SQRT1_2 * sideGain;
+    left[i] = Math.max(-1, Math.min(1, (m + s) * SQRT1_2));
+    right[i] = Math.max(-1, Math.min(1, (m - s) * SQRT1_2));
+  }
+  return out;
+}
+
+/**
+ * Applies linked, dual-mono, or mid-side channel processing to a PCM buffer selection.
+ */
+export function applyChannelProcessingPcm(
+  source: PcmAudioData,
+  options: ChannelProcessingOptions,
+  selection: DspSelectionWindow | null = null
+): PcmAudioData {
+  const mode: StereoChannelMode = options.mode;
+  if (mode === 'mid-side') {
+    return applyMidSideGainPcm(source, options.midDb ?? 0, options.sideDb ?? 0, selection);
+  }
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+  const leftGain = Math.pow(10, (options.leftGainDb ?? 0) / 20);
+  const rightGain =
+    mode === 'linked' ? leftGain : Math.pow(10, (options.rightGainDb ?? options.leftGainDb ?? 0) / 20);
+
+  for (let chIdx = 0; chIdx < out.channels.length; chIdx++) {
+    const gain = chIdx === 0 ? leftGain : rightGain;
+    const ch = out.channels[chIdx];
+    for (let i = startFrame; i < endFrame; i++) {
+      ch[i] = Math.max(-1, Math.min(1, ch[i] * gain));
+    }
+  }
+  return out;
 }
