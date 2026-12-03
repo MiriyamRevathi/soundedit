@@ -1,6 +1,10 @@
 import type {
   AudioClip,
+  AudioEngineLifecycleSnapshot,
+  AudioEngineLifecycleState,
+  AudioResourceOwner,
   AudioTrack,
+  BufferOwnershipMode,
   EqBand,
   MasterSettings,
   MeterSnapshot,
@@ -8,6 +12,13 @@ import type {
   TrackEffects,
 } from '../types/daw';
 import { createDistortionCurve, createReverbImpulse } from './dspEffects';
+
+export interface BufferOwnershipRecord {
+  key: string;
+  owner: AudioResourceOwner;
+  mode: BufferOwnershipMode;
+  byteLength: number;
+}
 
 interface TrackGraphNodes {
   input: GainNode;
@@ -301,10 +312,14 @@ function computePeakRms(analyser: AnalyserNode, buf: Float32Array<ArrayBuffer>):
 export class SoundForgeAudioEngine {
   private ctx: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
+  private bufferOwnership = new Map<string, BufferOwnershipRecord>();
   private trackGraphs = new Map<string, TrackGraphNodes>();
   private masterGraph: MasterGraphNodes | null = null;
   private activeSources: AudioBufferSourceNode[] = [];
   private activeOneShot: AudioBufferSourceNode | null = null;
+
+  private lifecycleState: AudioEngineLifecycleState = 'uninitialized';
+  private lifecycleListeners = new Set<(snapshot: AudioEngineLifecycleSnapshot) => void>();
 
   private isPlaying = false;
   private startContextTime = 0;
@@ -315,13 +330,54 @@ export class SoundForgeAudioEngine {
   private loopTimer: number | null = null;
   private lastScheduledBeat = -1;
 
+  getLifecycleState(): AudioEngineLifecycleState {
+    return this.lifecycleState;
+  }
+
+  getLifecycleSnapshot(): AudioEngineLifecycleSnapshot {
+    return {
+      state: this.lifecycleState,
+      hasContext: this.ctx !== null,
+      sampleRate: this.ctx ? this.ctx.sampleRate : null,
+      activeTrackCount: this.trackGraphs.size,
+      cachedBufferCount: this.bufferCache.size,
+      activeSourceCount: this.activeSources.length + (this.activeOneShot ? 1 : 0),
+      isPlaying: this.isPlaying,
+    };
+  }
+
+  onLifecycleChange(listener: (snapshot: AudioEngineLifecycleSnapshot) => void): () => void {
+    this.lifecycleListeners.add(listener);
+    return () => {
+      this.lifecycleListeners.delete(listener);
+    };
+  }
+
+  private setLifecycleState(next: AudioEngineLifecycleState): void {
+    if (this.lifecycleState === next) return;
+    this.lifecycleState = next;
+    const snap = this.getLifecycleSnapshot();
+    for (const listener of this.lifecycleListeners) {
+      listener(snap);
+    }
+  }
+
+  getBufferOwnership(key: string): BufferOwnershipRecord | undefined {
+    return this.bufferOwnership.get(key);
+  }
+
   ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
+      this.setLifecycleState(this.ctx.state === 'running' ? 'running' : 'ready');
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => {
+        if (this.ctx && this.ctx.state === 'running') {
+          this.setLifecycleState('running');
+        }
+      });
     }
     return this.ctx;
   }
@@ -349,8 +405,21 @@ export class SoundForgeAudioEngine {
     return this.bufferCache.get(this.getBufferKey(projectId, sourceType, fileName));
   }
 
-  setCachedBuffer(projectId: string, sourceType: 'project' | 'library', fileName: string, buffer: AudioBuffer): void {
-    this.bufferCache.set(this.getBufferKey(projectId, sourceType, fileName), buffer);
+  setCachedBuffer(
+    projectId: string,
+    sourceType: 'project' | 'library',
+    fileName: string,
+    buffer: AudioBuffer,
+    ownership: { owner?: AudioResourceOwner; mode?: BufferOwnershipMode } = {}
+  ): void {
+    const key = this.getBufferKey(projectId, sourceType, fileName);
+    this.bufferCache.set(key, buffer);
+    this.bufferOwnership.set(key, {
+      key,
+      owner: ownership.owner ?? 'engine',
+      mode: ownership.mode ?? 'owned',
+      byteLength: buffer.length * buffer.numberOfChannels * 4,
+    });
   }
 
   async loadBuffer(projectId: string, sourceType: 'project' | 'library', fileName: string): Promise<AudioBuffer> {
@@ -370,7 +439,10 @@ export class SoundForgeAudioEngine {
     const arrayBuffer = await res.arrayBuffer();
     const ctx = this.ensureContext();
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-    this.bufferCache.set(key, decoded);
+    this.setCachedBuffer(projectId, sourceType, fileName, decoded, {
+      owner: 'engine',
+      mode: 'owned',
+    });
     return decoded;
   }
 

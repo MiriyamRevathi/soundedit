@@ -228,6 +228,28 @@ export interface MeterSnapshot {
   spectrum: Float32Array;
 }
 
+export type AudioEngineLifecycleState =
+  | 'uninitialized'
+  | 'ready'
+  | 'running'
+  | 'suspended'
+  | 'disposed'
+  | 'error';
+
+export type AudioResourceOwner = 'engine' | 'track' | 'master' | 'preview' | 'offline';
+
+export type BufferOwnershipMode = 'shared' | 'cloned' | 'owned';
+
+export interface AudioEngineLifecycleSnapshot {
+  state: AudioEngineLifecycleState;
+  hasContext: boolean;
+  sampleRate: number | null;
+  activeTrackCount: number;
+  cachedBufferCount: number;
+  activeSourceCount: number;
+  isPlaying: boolean;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
