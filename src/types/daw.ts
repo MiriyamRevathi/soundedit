@@ -389,6 +389,14 @@ export interface AutosaveRecoveryPrompt {
   draft: ProjectData | null;
 }
 
+export interface ProjectSnapshotSummary {
+  snapshotId: string;
+  label: string;
+  createdAt: string;
+  trackCount: number;
+  clipCount: number;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

@@ -14,9 +14,12 @@ import {
   buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
   clearAutosaveDraft,
+  createProjectSnapshot,
+  listProjectSnapshots,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
   readWavMetadataFromFile,
+  restoreProjectSnapshot,
   saveAutosaveDraft,
   upsertMediaIndexEntry,
 } from './src/services/projectStorageFs';
@@ -967,6 +970,51 @@ async function startServer() {
         return;
       }
       res.json({ cleared: clearAutosaveDraft(projDir) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Project snapshots & restore points
+  app.get('/api/projects/:id/snapshots', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json({ snapshots: listProjectSnapshots(projDir) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/snapshots', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const snapshot = createProjectSnapshot(projDir, id, req.body?.label);
+      res.status(201).json({ snapshot });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/snapshots/:snapshotId/restore', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const project = restoreProjectSnapshot(projDir, id, req.params.snapshotId);
+      res.json({ project });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
