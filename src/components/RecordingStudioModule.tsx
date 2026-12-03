@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, Square, Pause, Play, Save, PlusCircle, Trash2, AlertCircle } from 'lucide-react';
-import type { ProjectData } from '../types/daw';
+import type { MicPermissionState, ProjectData } from '../types/daw';
 import { audioEngine } from '../audio/audioEngine';
 import { encodeAudioBufferToWav } from '../audio/wavEncoder';
+import { classifyMediaDeviceError, queryMicPermissionState } from '../audio/recordingEngine';
 
 interface RecordingStudioModuleProps {
   project: ProjectData;
@@ -49,7 +50,9 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
     project.tracks.find((t) => t.armed)?.id ?? project.tracks[0]?.id ?? ''
   );
   const [micReady, setMicReady] = useState(false);
+  const [micPermission, setMicPermission] = useState<MicPermissionState>('prompt');
   const [micError, setMicError] = useState<string | null>(null);
+  const [micHint, setMicHint] = useState<string | null>(null);
   const [recordState, setRecordState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [inputPeakDb, setInputPeakDb] = useState(-60);
@@ -83,9 +86,21 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    void queryMicPermissionState().then((state) => {
+      if (active) setMicPermission(state);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const enableMicrophone = async (): Promise<MediaStream | null> => {
     setMicError(null);
+    setMicHint(null);
     if (!navigator.mediaDevices?.getUserMedia) {
+      setMicPermission('unavailable');
       setMicError('Browser microphone capture API (MediaDevices) is unavailable in this context.');
       return null;
     }
@@ -98,6 +113,16 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
         },
       });
       streamRef.current = stream;
+      setMicPermission('granted');
+      const [audioTrack] = stream.getAudioTracks();
+      if (audioTrack) {
+        audioTrack.onended = () => {
+          setMicPermission('device-lost');
+          setMicReady(false);
+          setMicError('Microphone stream ended unexpectedly.');
+          setMicHint('Reconnect the input device and re-enable the microphone.');
+        };
+      }
       const ctx = audioEngine.ensureContext();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -109,9 +134,10 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
       startVisualizerLoop();
       return stream;
     } catch (err) {
-      setMicError(
-        `Microphone access denied or unavailable: ${(err as Error).message}. Please allow microphone permissions in your browser.`
-      );
+      const classified = classifyMediaDeviceError(err);
+      setMicPermission(classified.permission);
+      setMicError(classified.message);
+      setMicHint(classified.recoveryHint);
       return null;
     }
   };
@@ -320,7 +346,13 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
         {micError && (
           <div className="p-3.5 rounded-lg bg-[#FB7185]/15 border border-[#FB7185]/40 text-xs text-[#FDA4AF] flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{micError}</span>
+            <div className="space-y-1">
+              <div className="font-semibold uppercase tracking-wider text-[10px] text-[#FDA4AF]/90">
+                Mic State: {micPermission}
+              </div>
+              <div>{micError}</div>
+              {micHint && <div className="text-[#FECDD3]/80">{micHint}</div>}
+            </div>
           </div>
         )}
 

@@ -664,3 +664,15 @@ export function createDefaultDrumPatterns(): DrumPattern[] {
     },
   ];
 }
+
+// Phase 4: Recording Studio Domain Types
+export type MicPermissionState = 'prompt' | 'granted' | 'denied' | 'unavailable' | 'device-lost';
+
+export interface RecordingDeviceStatus {
+  permission: MicPermissionState;
+  deviceId: string | null;
+  deviceLabel: string;
+  errorMessage: string | null;
+  recoveryHint: string | null;
+}
+
