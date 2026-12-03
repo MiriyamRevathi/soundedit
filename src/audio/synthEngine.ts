@@ -1,5 +1,6 @@
 import type {
   MidiControlEvent,
+  MidiControllerSnapshot,
   MidiExpressionLane,
   MidiNote,
   MidiNoteValidationResult,
@@ -574,4 +575,72 @@ export function evaluateMidiExpressionAtBeat(
     }
   }
   return clamp01(fallbackValue);
+}
+
+/**
+ * Tracks live MIDI continuous controller state including CC64 Sustain Pedal,
+ * CC1 Modulation Wheel, and CC7 Volume, computing held notes and vibrato offsets.
+ */
+export class MidiControllerTracker {
+  private sustainDown = false;
+  private modWheelNormalized = 0;
+  private channelVolumeNormalized = 1;
+  private heldKeys = new Set<number>();
+  private sustainedNotes = new Set<number>();
+
+  noteOn(pitch: number): void {
+    const p = clampMidiPitch(pitch);
+    this.heldKeys.add(p);
+    this.sustainedNotes.delete(p);
+  }
+
+  /**
+   * Returns pitches that should trigger immediate release (empty when sustain pedal holds note).
+   */
+  noteOff(pitch: number): number[] {
+    const p = clampMidiPitch(pitch);
+    this.heldKeys.delete(p);
+    if (this.sustainDown) {
+      this.sustainedNotes.add(p);
+      return [];
+    }
+    return [p];
+  }
+
+  applyControlChange(ccNumber: number, rawValue: number): number[] {
+    const val = Math.max(0, Math.min(127, Math.round(Number.isFinite(rawValue) ? rawValue : 0)));
+    if (ccNumber === 1) {
+      this.modWheelNormalized = Math.round((val / 127) * 10000) / 10000;
+      return [];
+    }
+    if (ccNumber === 7) {
+      this.channelVolumeNormalized = Math.round((val / 127) * 10000) / 10000;
+      return [];
+    }
+    if (ccNumber === 64) {
+      const nextDown = val >= 64;
+      if (this.sustainDown && !nextDown) {
+        this.sustainDown = false;
+        const toRelease = Array.from(this.sustainedNotes).filter((p) => !this.heldKeys.has(p));
+        this.sustainedNotes.clear();
+        return toRelease;
+      }
+      this.sustainDown = nextDown;
+    }
+    return [];
+  }
+
+  computeModulatedCutoffHz(baseCutoffHz: number, maxOctavesBoost: number = 1.5): number {
+    const mult = Math.pow(2, this.modWheelNormalized * maxOctavesBoost);
+    return Math.round(Math.max(40, Math.min(20000, baseCutoffHz * mult)) * 100) / 100;
+  }
+
+  getSnapshot(): MidiControllerSnapshot {
+    return {
+      sustainDown: this.sustainDown,
+      modWheelNormalized: this.modWheelNormalized,
+      channelVolumeNormalized: this.channelVolumeNormalized,
+      sustainedPitches: Array.from(this.sustainedNotes).sort((a, b) => a - b),
+    };
+  }
 }

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MidiControllerTracker,
   applyVelocityRamp,
   computePitchBendSemitones,
   evaluateMidiExpressionAtBeat,
@@ -123,5 +124,26 @@ describe('Phase 7 synthEngine — PR 064 note velocity and expression lanes', ()
       2
     );
     assert.equal(expr, 0.6);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 065 sustain and modulation controller support', () => {
+  it('holds released keys during CC64 sustain down and releases upon pedal up', () => {
+    const cc = new MidiControllerTracker();
+    cc.noteOn(60);
+    cc.noteOn(64);
+    cc.applyControlChange(64, 127); // pedal down
+
+    assert.deepEqual(cc.noteOff(60), []);
+    assert.deepEqual(cc.getSnapshot().sustainedPitches, [60]);
+
+    // Release key 64 still held until pedal lifts
+    const released = cc.applyControlChange(64, 0);
+    assert.deepEqual(released, [60]);
+    assert.equal(cc.getSnapshot().sustainDown, false);
+    assert.deepEqual(cc.getSnapshot().sustainedPitches, []);
+
+    cc.applyControlChange(1, 127); // full mod wheel
+    assert.ok(cc.computeModulatedCutoffHz(1000, 1) > 1990);
   });
 });

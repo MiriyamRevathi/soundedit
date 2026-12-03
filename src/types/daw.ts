@@ -1110,3 +1110,10 @@ export interface MidiExpressionLane {
   points: MidiExpressionPoint[];
 }
 
+export interface MidiControllerSnapshot {
+  sustainDown: boolean;
+  modWheelNormalized: number; // CC1: 0..1
+  channelVolumeNormalized: number; // CC7: 0..1
+  sustainedPitches: number[];
+}
+
