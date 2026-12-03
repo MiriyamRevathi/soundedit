@@ -7,6 +7,8 @@ import type {
   ChannelProcessingOptions,
   CrossfadeBlendResult,
   DeClickReport,
+  DspHistoryEntry,
+  DspHistoryStats,
   DspOperationId,
   DspOperationSpec,
   DspParamValidationResult,
@@ -1247,4 +1249,92 @@ export function applySpectralBandGainPcm(
     }
   }
   return out;
+}
+
+/**
+ * Estimates raw IEEE-754 Float32 byte footprint of a PcmAudioData object.
+ */
+export function estimatePcmBytes(pcm: PcmAudioData): number {
+  return pcm.channels.reduce((sum, ch) => sum + ch.byteLength, 0);
+}
+
+/**
+ * Bounded-memory undo/redo stack for waveform DSP editing history.
+ * Evicts oldest entries whenever maxBytes or maxEntries would be exceeded.
+ */
+export class DspHistoryManager {
+  private entries: DspHistoryEntry[] = [];
+  private cursor = -1;
+  private readonly maxBytes: number;
+  private readonly maxEntries: number;
+  private evictedCount = 0;
+  private seq = 0;
+
+  constructor(options: { maxBytes?: number; maxEntries?: number } = {}) {
+    this.maxBytes = Math.max(1024, options.maxBytes ?? 64 * 1024 * 1024);
+    this.maxEntries = Math.max(2, options.maxEntries ?? 32);
+  }
+
+  push(label: string, pcm: PcmAudioData): DspHistoryStats {
+    if (this.cursor < this.entries.length - 1) {
+      this.entries = this.entries.slice(0, this.cursor + 1);
+    }
+
+    const cloned = clonePcmAudioData(pcm);
+    const entry: DspHistoryEntry = {
+      id: `dsp-hist-${++this.seq}`,
+      label,
+      pcm: cloned,
+      bytes: estimatePcmBytes(cloned),
+      createdAt: new Date().toISOString(),
+    };
+
+    this.entries.push(entry);
+    this.cursor = this.entries.length - 1;
+    this.enforceLimits();
+    return this.getStats();
+  }
+
+  private enforceLimits(): void {
+    while (this.entries.length > 1) {
+      const used = this.entries.reduce((sum, e) => sum + e.bytes, 0);
+      if (used <= this.maxBytes && this.entries.length <= this.maxEntries) {
+        break;
+      }
+      this.entries.shift();
+      this.cursor = Math.max(0, this.cursor - 1);
+      this.evictedCount++;
+    }
+  }
+
+  undo(): PcmAudioData | null {
+    if (this.cursor <= 0) return null;
+    this.cursor--;
+    return clonePcmAudioData(this.entries[this.cursor].pcm);
+  }
+
+  redo(): PcmAudioData | null {
+    if (this.cursor < 0 || this.cursor >= this.entries.length - 1) return null;
+    this.cursor++;
+    return clonePcmAudioData(this.entries[this.cursor].pcm);
+  }
+
+  current(): PcmAudioData | null {
+    if (this.cursor < 0 || this.cursor >= this.entries.length) return null;
+    return clonePcmAudioData(this.entries[this.cursor].pcm);
+  }
+
+  getStats(): DspHistoryStats {
+    const usedBytes = this.entries.reduce((sum, e) => sum + e.bytes, 0);
+    return {
+      entryCount: this.entries.length,
+      activeIndex: this.cursor,
+      usedBytes,
+      maxBytes: this.maxBytes,
+      maxEntries: this.maxEntries,
+      evictedCount: this.evictedCount,
+      canUndo: this.cursor > 0,
+      canRedo: this.cursor >= 0 && this.cursor < this.entries.length - 1,
+    };
+  }
 }

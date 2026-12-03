@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DSP_OPERATION_REGISTRY,
+  DspHistoryManager,
   applyChannelProcessingPcm,
   applyFadePcm,
   applyMidSideGainPcm,
@@ -14,6 +15,7 @@ import {
   deClickSpliceBoundary,
   decodeMidSide,
   encodeMidSide,
+  estimatePcmBytes,
   evaluateFadeCurve,
   getDspOperationSpec,
   listDspOperations,
@@ -234,5 +236,32 @@ describe('Phase 5 dspEffects — PR 048 spectral selection foundation', () => {
     assert.ok(lowSpecBefore.magnitudes[32] > 0.1);
     assert.ok(afterSpec.magnitudes[32] < lowSpecBefore.magnitudes[32] * 0.1);
     assert.ok(afterSpec.magnitudes[4] > lowSpecBefore.magnitudes[4] * 0.85);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 049 DSP undo history memory limits', () => {
+  it('enforces byte budget eviction and preserves deterministic undo/redo cursor', () => {
+    // Each PCM buffer has 512 Float32 samples = 2048 bytes
+    const mkPcm = (fill: number) => ({ sampleRate: 44100, channels: [new Float32Array(512).fill(fill)] });
+    assert.equal(estimatePcmBytes(mkPcm(0)), 2048);
+
+    const history = new DspHistoryManager({ maxBytes: 4096, maxEntries: 10 });
+    history.push('Original', mkPcm(0.1));
+    history.push('Gain +3dB', mkPcm(0.2));
+    const statsAfterThird = history.push('Normalize', mkPcm(0.3));
+
+    assert.equal(statsAfterThird.entryCount, 2);
+    assert.equal(statsAfterThird.usedBytes, 4096);
+    assert.equal(statsAfterThird.evictedCount, 1);
+    assert.equal(statsAfterThird.canUndo, true);
+    assert.equal(statsAfterThird.canRedo, false);
+
+    const undone = history.undo();
+    assert.ok(undone);
+    assert.ok(Math.abs(undone.channels[0][0] - 0.2) < 1e-6);
+
+    const branched = history.push('Reverse', mkPcm(0.4));
+    assert.equal(branched.canRedo, false);
+    assert.ok(Math.abs((history.current()?.channels[0][0] ?? 0) - 0.4) < 1e-6);
   });
 });
