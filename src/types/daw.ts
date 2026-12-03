@@ -892,3 +892,17 @@ export interface ChannelProcessingOptions {
   rightGainDb?: number;
 }
 
+export interface SpectralSelectionRegion {
+  startSec: number;
+  endSec: number;
+  lowHz: number;
+  highHz: number;
+  gainDb: number;
+}
+
+export interface SpectralSelectionValidation {
+  valid: boolean;
+  normalized: SpectralSelectionRegion;
+  errors: string[];
+}
+

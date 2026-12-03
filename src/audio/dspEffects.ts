@@ -19,6 +19,8 @@ import type {
   NormalizationOptions,
   NormalizationReport,
   PcmAudioData,
+  SpectralSelectionRegion,
+  SpectralSelectionValidation,
   StereoChannelMode,
 } from '../types/daw';
 
@@ -591,6 +593,15 @@ export function previewDspOperation(
       Number(sanitized.sideDb ?? 0),
       selection
     ).channels;
+  } else if (opId === 'spectral-gain') {
+    const durationSec = (totalFrames || 0) / Math.max(1, out.sampleRate);
+    out.channels = applySpectralBandGainPcm(out, {
+      startSec: selection?.startSec ?? 0,
+      endSec: selection?.endSec ?? durationSec,
+      lowHz: Number(sanitized.lowHz ?? 200),
+      highHz: Number(sanitized.highHz ?? 4000),
+      gainDb: Number(sanitized.gainDb ?? -12),
+    }).channels;
   }
 
   return {
@@ -1095,6 +1106,144 @@ export function applyChannelProcessingPcm(
     const ch = out.channels[chIdx];
     for (let i = startFrame; i < endFrame; i++) {
       ch[i] = Math.max(-1, Math.min(1, ch[i] * gain));
+    }
+  }
+  return out;
+}
+
+/**
+ * Validates and clamps a time-frequency spectral selection region against Nyquist limits.
+ */
+export function validateSpectralSelection(
+  region: SpectralSelectionRegion,
+  sampleRate: number
+): SpectralSelectionValidation {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const nyquist = safeRate / 2;
+  const errors: string[] = [];
+
+  const startSec = Number.isFinite(region.startSec) ? Math.max(0, region.startSec) : 0;
+  const endSec = Number.isFinite(region.endSec) ? Math.max(0, region.endSec) : 0;
+  if (endSec <= startSec) {
+    errors.push('Spectral selection endSec must be greater than startSec.');
+  }
+
+  const lowHz = Number.isFinite(region.lowHz) ? Math.max(0, Math.min(nyquist, region.lowHz)) : 0;
+  const highHz = Number.isFinite(region.highHz) ? Math.max(0, Math.min(nyquist, region.highHz)) : nyquist;
+  if (highHz <= lowHz) {
+    errors.push('Spectral selection highHz must be greater than lowHz.');
+  }
+
+  const gainDb = Number.isFinite(region.gainDb) ? Math.max(-60, Math.min(24, region.gainDb)) : 0;
+  return {
+    valid: errors.length === 0,
+    normalized: { startSec, endSec, lowHz, highHz, gainDb },
+    errors,
+  };
+}
+
+/**
+ * Computes real DFT complex bins and magnitude spectrum for a windowed audio frame.
+ */
+export function computeFrameSpectrumDft(frame: Float32Array): {
+  re: Float64Array;
+  im: Float64Array;
+  magnitudes: Float64Array;
+} {
+  const n = frame.length;
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+  const magnitudes = new Float64Array(Math.floor(n / 2) + 1);
+  for (let k = 0; k < n; k++) {
+    let sumRe = 0;
+    let sumIm = 0;
+    const baseAngle = (-2 * Math.PI * k) / n;
+    for (let t = 0; t < n; t++) {
+      const angle = baseAngle * t;
+      sumRe += frame[t] * Math.cos(angle);
+      sumIm += frame[t] * Math.sin(angle);
+    }
+    re[k] = sumRe;
+    im[k] = sumIm;
+    if (k < magnitudes.length) {
+      magnitudes[k] = Math.hypot(sumRe, sumIm) / Math.max(1, n);
+    }
+  }
+  return { re, im, magnitudes };
+}
+
+/**
+ * Applies selective STFT spectral gain inside a [startSec, endSec] x [lowHz, highHz] patch
+ * using 50%-overlap sqrt-Hann analysis/synthesis windows.
+ */
+export function applySpectralBandGainPcm(
+  source: PcmAudioData,
+  region: SpectralSelectionRegion,
+  windowSize: number = 128
+): PcmAudioData {
+  const out = clonePcmAudioData(source);
+  const sampleRate = out.sampleRate || 44100;
+  const validation = validateSpectralSelection(region, sampleRate);
+  if (!validation.valid) return out;
+
+  const { startSec, endSec, lowHz, highHz, gainDb } = validation.normalized;
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, sampleRate, { startSec, endSec });
+  const span = endFrame - startFrame;
+  if (span <= 0) return out;
+
+  const n = Math.max(32, windowSize);
+  const hop = Math.floor(n / 2);
+  const win = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    win[i] = Math.sqrt(0.5 * (1 - Math.cos((2 * Math.PI * i) / n)));
+  }
+
+  const bandGain = gainDb <= -59 ? 0 : Math.pow(10, gainDb / 20);
+  const frameBuf = new Float32Array(n);
+
+  for (const ch of out.channels) {
+    const accum = new Float64Array(span);
+    const weightAccum = new Float64Array(span);
+
+    for (let pos = -hop; pos < span + hop; pos += hop) {
+      for (let i = 0; i < n; i++) {
+        const relIdx = pos + i;
+        const absIdx = startFrame + relIdx;
+        const sample = absIdx >= 0 && absIdx < totalFrames ? ch[absIdx] : 0;
+        frameBuf[i] = sample * win[i];
+      }
+
+      const { re, im } = computeFrameSpectrumDft(frameBuf);
+      for (let k = 0; k < n; k++) {
+        const foldedK = k <= n / 2 ? k : n - k;
+        const freqHz = (foldedK * sampleRate) / n;
+        if (freqHz >= lowHz && freqHz <= highHz) {
+          re[k] *= bandGain;
+          im[k] *= bandGain;
+        }
+      }
+
+      // Inverse DFT and overlap-add back onto selection span
+      for (let t = 0; t < n; t++) {
+        const relIdx = pos + t;
+        if (relIdx < 0 || relIdx >= span) continue;
+        let sampleOut = 0;
+        const baseAngle = (2 * Math.PI * t) / n;
+        for (let k = 0; k < n; k++) {
+          const angle = baseAngle * k;
+          sampleOut += re[k] * Math.cos(angle) - im[k] * Math.sin(angle);
+        }
+        accum[relIdx] += (sampleOut / n) * win[t];
+        weightAccum[relIdx] += win[t] * win[t];
+      }
+    }
+
+    for (let relIdx = 0; relIdx < span; relIdx++) {
+      const w = weightAccum[relIdx];
+      if (w > 1e-6) {
+        ch[startFrame + relIdx] = Math.max(-1, Math.min(1, accum[relIdx] / w));
+      }
     }
   }
   return out;

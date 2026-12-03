@@ -6,7 +6,9 @@ import {
   applyFadePcm,
   applyMidSideGainPcm,
   applyNoiseGatePcm,
+  applySpectralBandGainPcm,
   commitPreviewToPcm,
+  computeFrameSpectrumDft,
   crossfadePcmBuffers,
   deClickRegionPcm,
   deClickSpliceBoundary,
@@ -21,6 +23,7 @@ import {
   previewDspOperation,
   resolvePcmSelectionFrames,
   validateDspOperationParams,
+  validateSpectralSelection,
 } from '../dspEffects.ts';
 
 describe('Phase 5 dspEffects — PR 041 DSP operation registry and parameter schemas', () => {
@@ -189,5 +192,47 @@ describe('Phase 5 dspEffects — PR 047 channel linking and mid-side processing'
 
     const dualMono = applyChannelProcessingPcm(src, { mode: 'dual-mono', leftGainDb: -6, rightGainDb: 0 });
     assert.ok(dualMono.channels[1][1] > dualMono.channels[0][1]);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 048 spectral selection foundation', () => {
+  it('validates spectral time/frequency bounds against Nyquist', () => {
+    const valid = validateSpectralSelection(
+      { startSec: 0, endSec: 1, lowHz: 300, highHz: 3000, gainDb: -12 },
+      44100
+    );
+    assert.equal(valid.valid, true);
+
+    const invalid = validateSpectralSelection(
+      { startSec: 1, endSec: 0.5, lowHz: 5000, highHz: 2000, gainDb: -12 },
+      44100
+    );
+    assert.equal(invalid.valid, false);
+    assert.equal(invalid.errors.length, 2);
+  });
+
+  it('selectively attenuates high-frequency band without erasing low-frequency energy', () => {
+    const sampleRate = 8000;
+    const n = 512;
+    const signal = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      // 250 Hz fundamental + 2000 Hz tone
+      signal[i] =
+        0.4 * Math.sin((2 * Math.PI * 250 * i) / sampleRate) +
+        0.4 * Math.sin((2 * Math.PI * 2000 * i) / sampleRate);
+    }
+
+    const lowSpecBefore = computeFrameSpectrumDft(signal.subarray(128, 256));
+    const filtered = applySpectralBandGainPcm(
+      { sampleRate, channels: [signal] },
+      { startSec: 0, endSec: n / sampleRate, lowHz: 1500, highHz: 2500, gainDb: -60 },
+      128
+    );
+    const afterSpec = computeFrameSpectrumDft(filtered.channels[0].subarray(128, 256));
+
+    // Bin k = freq * 128 / 8000 -> 250Hz is bin 4, 2000Hz is bin 32
+    assert.ok(lowSpecBefore.magnitudes[32] > 0.1);
+    assert.ok(afterSpec.magnitudes[32] < lowSpecBefore.magnitudes[32] * 0.1);
+    assert.ok(afterSpec.magnitudes[4] > lowSpecBefore.magnitudes[4] * 0.85);
   });
 });
