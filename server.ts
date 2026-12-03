@@ -11,10 +11,13 @@ import {
 } from './src/services/projectSchema';
 import {
   atomicSaveProjectFiles,
+  buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
+  clearAutosaveDraft,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
   readWavMetadataFromFile,
+  saveAutosaveDraft,
   upsertMediaIndexEntry,
 } from './src/services/projectStorageFs';
 
@@ -762,6 +765,7 @@ async function startServer() {
         return;
       }
       const updated = atomicSaveProjectFiles(projDir, id, req.body);
+      clearAutosaveDraft(projDir);
       res.json({ project: updated });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -919,6 +923,50 @@ async function startServer() {
       const result = applyClipMediaRelinks(project, relinks, projectFiles, libraryFiles);
       const saved = atomicSaveProjectFiles(projDir, id, result.project);
       res.json({ project: saved, relinkedCount: result.relinkedCount });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Project autosave draft & recovery prompt
+  app.get('/api/projects/:id/autosave', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json(buildAutosaveRecoveryPrompt(projDir, id));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/projects/:id/autosave', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const record = saveAutosaveDraft(projDir, id, req.body);
+      res.json({ savedAt: record.savedAt, projectId: record.projectId });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/projects/:id/autosave', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json({ cleared: clearAutosaveDraft(projDir) });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

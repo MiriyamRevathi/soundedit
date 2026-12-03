@@ -1,6 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import type { MediaAssetIndex, MediaAssetIndexEntry, ProjectData } from '../types/daw';
+import type {
+  AutosaveDraftRecord,
+  AutosaveRecoveryPrompt,
+  MediaAssetIndex,
+  MediaAssetIndexEntry,
+  ProjectData,
+} from '../types/daw';
 import {
   CURRENT_PROJECT_SCHEMA_VERSION,
   migrateProjectData,
@@ -174,4 +180,83 @@ export function upsertMediaIndexEntry(
   };
   atomicWriteJsonFile(resolveSafeStoragePath(projDir, 'assets', 'media-index.json'), next);
   return next;
+}
+
+export function saveAutosaveDraft(
+  projDir: string,
+  projectId: string,
+  payload: unknown,
+  savedAt: string = new Date().toISOString()
+): AutosaveDraftRecord {
+  const validation = validateProjectPayload(payload);
+  if (!validation.valid) {
+    throw new Error(validation.errors[0] || 'Invalid autosave project payload');
+  }
+  const migrated = migrateProjectData({ ...(payload as Record<string, unknown>), id: projectId });
+  const record: AutosaveDraftRecord = {
+    projectId,
+    savedAt,
+    project: migrated.project,
+  };
+  atomicWriteJsonFile(resolveSafeStoragePath(projDir, 'project.autosave.json'), record);
+  return record;
+}
+
+export function loadAutosaveDraft(projDir: string): AutosaveDraftRecord | null {
+  const draftPath = resolveSafeStoragePath(projDir, 'project.autosave.json');
+  if (!fs.existsSync(draftPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(draftPath, 'utf-8')) as AutosaveDraftRecord;
+    if (!parsed || typeof parsed !== 'object' || !parsed.project) return null;
+    const migrated = migrateProjectData(parsed.project as unknown as Record<string, unknown>);
+    return {
+      projectId: String(parsed.projectId || migrated.project.id),
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : migrated.project.updatedAt,
+      project: migrated.project,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearAutosaveDraft(projDir: string): boolean {
+  const draftPath = resolveSafeStoragePath(projDir, 'project.autosave.json');
+  if (!fs.existsSync(draftPath)) return false;
+  fs.unlinkSync(draftPath);
+  return true;
+}
+
+export function buildAutosaveRecoveryPrompt(
+  projDir: string,
+  projectId: string
+): AutosaveRecoveryPrompt {
+  const draft = loadAutosaveDraft(projDir);
+  if (!draft) {
+    return {
+      hasDraft: false,
+      isNewerThanSaved: false,
+      draftSavedAt: null,
+      projectUpdatedAt: null,
+      draft: null,
+    };
+  }
+  let projectUpdatedAt: string | null = null;
+  try {
+    const saved = loadProjectWithRecovery(projDir, projectId);
+    projectUpdatedAt = saved.project.updatedAt;
+  } catch {
+    projectUpdatedAt = null;
+  }
+
+  const draftMs = Date.parse(draft.savedAt);
+  const savedMs = projectUpdatedAt ? Date.parse(projectUpdatedAt) : 0;
+  const isNewerThanSaved = Number.isFinite(draftMs) && (!Number.isFinite(savedMs) || draftMs > savedMs);
+
+  return {
+    hasDraft: true,
+    isNewerThanSaved,
+    draftSavedAt: draft.savedAt,
+    projectUpdatedAt,
+    draft: draft.project,
+  };
 }

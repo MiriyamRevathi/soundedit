@@ -375,6 +375,20 @@ export interface RelinkMediaEntry {
   newSourceType?: 'project' | 'library';
 }
 
+export interface AutosaveDraftRecord {
+  projectId: string;
+  savedAt: string;
+  project: ProjectData;
+}
+
+export interface AutosaveRecoveryPrompt {
+  hasDraft: boolean;
+  isNewerThanSaved: boolean;
+  draftSavedAt: string | null;
+  projectUpdatedAt: string | null;
+  draft: ProjectData | null;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

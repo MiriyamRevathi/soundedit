@@ -15,10 +15,13 @@ import {
 } from '../projectSchema';
 import {
   atomicSaveProjectFiles,
+  buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
+  clearAutosaveDraft,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
   resolveSafeStoragePath,
+  saveAutosaveDraft,
   upsertMediaIndexEntry,
 } from '../projectStorageFs';
 
@@ -230,5 +233,36 @@ describe('Missing-media detection and relink workflow (PR 015)', () => {
         ),
       /not found/i
     );
+  });
+});
+
+describe('Project autosave and recovery prompts (PR 016)', () => {
+  it('flags newer autosave drafts for recovery prompt and clears them cleanly', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr016-'));
+    try {
+      const saved = atomicSaveProjectFiles(tmpDir, 'demo', {
+        name: 'Saved Take',
+        bpm: 120,
+        tracks: [{ id: 't1', name: 'Synth', clips: [] }],
+      });
+      assert.equal(buildAutosaveRecoveryPrompt(tmpDir, 'demo').hasDraft, false);
+
+      const futureIso = new Date(Date.parse(saved.updatedAt) + 60_000).toISOString();
+      saveAutosaveDraft(tmpDir, 'demo', { ...saved, name: 'Unsaved Draft' }, futureIso);
+
+      const prompt = buildAutosaveRecoveryPrompt(tmpDir, 'demo');
+      assert.equal(prompt.hasDraft, true);
+      assert.equal(prompt.isNewerThanSaved, true);
+      assert.equal(prompt.draft?.name, 'Unsaved Draft');
+
+      const pastIso = new Date(Date.parse(saved.updatedAt) - 60_000).toISOString();
+      saveAutosaveDraft(tmpDir, 'demo', { ...saved, name: 'Stale Draft' }, pastIso);
+      assert.equal(buildAutosaveRecoveryPrompt(tmpDir, 'demo').isNewerThanSaved, false);
+
+      assert.equal(clearAutosaveDraft(tmpDir), true);
+      assert.equal(buildAutosaveRecoveryPrompt(tmpDir, 'demo').hasDraft, false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
