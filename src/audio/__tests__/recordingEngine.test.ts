@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  InputMonitorController,
   buildAudioCaptureConstraints,
   classifyMediaDeviceError,
+  computeMonitorGainLinear,
   createRecordingDeviceStatus,
   enumerateAudioInputDevices,
+  estimateRoundTripLatencyMs,
   negotiateRecordingFormat,
   queryMicPermissionState,
   resolveSelectedInputDeviceId,
@@ -135,5 +138,51 @@ describe('Phase 4 recordingEngine — PR 033 format capability negotiation', () 
     const pcmFallback = negotiateRecordingFormat(null, null, false);
     assert.equal(pcmFallback.fallbackMode, 'pcm-wav');
     assert.equal(pcmFallback.supportedFormats.length, 0);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 034 input monitoring and latency controls', () => {
+  it('computes clamped monitor gains and estimates round-trip latency', () => {
+    assert.equal(computeMonitorGainLinear(false, 0.9), 0);
+    assert.equal(computeMonitorGainLinear(true, 2.2), 1.5);
+    assert.equal(computeMonitorGainLinear(true, 0.75), 0.75);
+
+    assert.equal(estimateRoundTripLatencyMs('interactive'), 10);
+    assert.equal(estimateRoundTripLatencyMs('balanced'), 25);
+    assert.equal(
+      estimateRoundTripLatencyMs('interactive', { baseLatencySec: 0.005, outputLatencySec: 0.008 }),
+      13
+    );
+  });
+
+  it('attaches, updates gain, and detaches safely via InputMonitorController', () => {
+    let disconnected = false;
+    const gainNode = {
+      gain: { value: 0 },
+      connect() {},
+      disconnect() {
+        disconnected = true;
+      },
+    };
+    const ctx = {
+      createGain: () => gainNode,
+      destination: {},
+      baseLatency: 0.004,
+      outputLatency: 0.007,
+    };
+    const source = { connect() {}, disconnect() {} };
+
+    const controller = new InputMonitorController({ enabled: false, gain: 0.8 });
+    const cfg = controller.attach(ctx, source);
+    assert.equal(controller.isAttached(), true);
+    assert.equal(cfg.estimatedLatencyMs, 11);
+    assert.equal(gainNode.gain.value, 0);
+
+    controller.update({ enabled: true, gain: 1.1 });
+    assert.equal(gainNode.gain.value, 1.1);
+
+    controller.detach();
+    assert.equal(disconnected, true);
+    assert.equal(controller.isAttached(), false);
   });
 });

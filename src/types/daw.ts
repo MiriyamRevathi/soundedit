@@ -698,3 +698,12 @@ export interface RecordingFormatNegotiation {
   reason: string;
 }
 
+export type MonitorLatencyHint = 'interactive' | 'balanced' | 'playback';
+
+export interface InputMonitorConfig {
+  enabled: boolean;
+  gain: number;
+  latencyHint: MonitorLatencyHint;
+  estimatedLatencyMs: number;
+}
+

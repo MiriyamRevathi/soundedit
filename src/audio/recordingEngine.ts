@@ -1,6 +1,8 @@
 import type {
   AudioInputDeviceInfo,
+  InputMonitorConfig,
   MicPermissionState,
+  MonitorLatencyHint,
   RecordingDeviceStatus,
   RecordingFormatCandidate,
   RecordingFormatNegotiation,
@@ -290,4 +292,125 @@ export function negotiateRecordingFormat(
     fallbackMode: 'browser-default',
     reason: 'No explicit MIME codec matched; using browser default MediaRecorder container.',
   };
+}
+
+/**
+ * Clamps monitor gain cleanly into [0, 1.5] when enabled and 0 when muted.
+ */
+export function computeMonitorGainLinear(enabled: boolean, gain: number): number {
+  if (!enabled || !Number.isFinite(gain)) return 0;
+  return Math.max(0, Math.min(1.5, gain));
+}
+
+/**
+ * Estimates round-trip monitoring latency in milliseconds from AudioContext metrics
+ * and selected Web Audio latencyHint profile.
+ */
+export function estimateRoundTripLatencyMs(
+  latencyHint: MonitorLatencyHint,
+  metrics: { baseLatencySec?: number; outputLatencySec?: number; sampleRate?: number } = {}
+): number {
+  const hintDefaultMs = latencyHint === 'interactive' ? 10 : latencyHint === 'balanced' ? 25 : 60;
+  const baseMs =
+    typeof metrics.baseLatencySec === 'number' && Number.isFinite(metrics.baseLatencySec) && metrics.baseLatencySec > 0
+      ? metrics.baseLatencySec * 1000
+      : hintDefaultMs * 0.6;
+  const outputMs =
+    typeof metrics.outputLatencySec === 'number' && Number.isFinite(metrics.outputLatencySec) && metrics.outputLatencySec > 0
+      ? metrics.outputLatencySec * 1000
+      : hintDefaultMs * 0.4;
+  return Math.round((baseMs + outputMs) * 10) / 10;
+}
+
+export interface MonitorAudioNodeLike {
+  connect(dest: unknown): void;
+  disconnect(): void;
+}
+
+export interface MonitorGainNodeLike extends MonitorAudioNodeLike {
+  gain: { value: number };
+}
+
+export interface MonitorContextLike {
+  createGain(): MonitorGainNodeLike;
+  destination: unknown;
+  baseLatency?: number;
+  outputLatency?: number;
+  sampleRate?: number;
+}
+
+/**
+ * Manages live input monitoring routing from a microphone source to destination
+ * through an isolated GainNode with clean attach/mute/dispose lifecycle.
+ */
+export class InputMonitorController {
+  private sourceNode: MonitorAudioNodeLike | null = null;
+  private gainNode: MonitorGainNodeLike | null = null;
+  private config: InputMonitorConfig;
+
+  constructor(initialConfig: Partial<InputMonitorConfig> = {}) {
+    const latencyHint = initialConfig.latencyHint ?? 'interactive';
+    this.config = {
+      enabled: initialConfig.enabled ?? false,
+      gain: initialConfig.gain ?? 0.85,
+      latencyHint,
+      estimatedLatencyMs: estimateRoundTripLatencyMs(latencyHint),
+    };
+  }
+
+  getConfig(): InputMonitorConfig {
+    return { ...this.config };
+  }
+
+  attach(ctx: MonitorContextLike, source: MonitorAudioNodeLike): InputMonitorConfig {
+    this.detach();
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = computeMonitorGainLinear(this.config.enabled, this.config.gain);
+    source.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    this.sourceNode = source;
+    this.gainNode = gainNode;
+    this.config = {
+      ...this.config,
+      estimatedLatencyMs: estimateRoundTripLatencyMs(this.config.latencyHint, {
+        baseLatencySec: ctx.baseLatency,
+        outputLatencySec: ctx.outputLatency,
+        sampleRate: ctx.sampleRate,
+      }),
+    };
+    return this.getConfig();
+  }
+
+  update(patch: Partial<Pick<InputMonitorConfig, 'enabled' | 'gain' | 'latencyHint'>>): InputMonitorConfig {
+    const latencyHint = patch.latencyHint ?? this.config.latencyHint;
+    const enabled = patch.enabled ?? this.config.enabled;
+    const gain = patch.gain ?? this.config.gain;
+    this.config = {
+      enabled,
+      gain: Math.max(0, Math.min(1.5, Number.isFinite(gain) ? gain : this.config.gain)),
+      latencyHint,
+      estimatedLatencyMs:
+        patch.latencyHint !== undefined
+          ? estimateRoundTripLatencyMs(latencyHint)
+          : this.config.estimatedLatencyMs,
+    };
+    if (this.gainNode) {
+      this.gainNode.gain.value = computeMonitorGainLinear(this.config.enabled, this.config.gain);
+    }
+    return this.getConfig();
+  }
+
+  detach(): void {
+    try {
+      this.gainNode?.disconnect();
+    } catch {
+      // Safe disconnect on teardown
+    }
+    this.gainNode = null;
+    this.sourceNode = null;
+  }
+
+  isAttached(): boolean {
+    return this.sourceNode !== null && this.gainNode !== null;
+  }
 }
