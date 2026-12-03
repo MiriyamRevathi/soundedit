@@ -297,6 +297,14 @@ export interface AudioFormatSpec {
   layout: AudioChannelLayout;
 }
 
+export interface AudioBufferMemoryStats {
+  totalBytes: number;
+  budgetBytes: number;
+  bufferCount: number;
+  utilizationRatio: number;
+  evictionCount: number;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

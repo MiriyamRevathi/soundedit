@@ -7,6 +7,7 @@ import {
   createAudioFormatSpec,
   detectAudioCapabilities,
   durationForFrames,
+  estimateAudioBufferBytes,
   framesForDuration,
   getChannelLayout,
   getClipDurationSafe,
@@ -303,5 +304,36 @@ describe('Sample-rate and channel-layout utilities (PR 005)', () => {
     assert.equal(durationForFrames(frames, 48000), 2.5);
     assert.equal(framesForDuration(0, 44100), 0);
     assert.equal(durationForFrames(-5, 44100), 0);
+  });
+});
+
+describe('Audio buffer memory budgeting (PR 006)', () => {
+  it('estimates buffer bytes, evicts LRU entries on budget overflow, and reports oversized buffers', () => {
+    const engine = new SoundForgeAudioEngine();
+    const b1 = createMockBuffer(44100, 2, 1000); // 8000 bytes
+    const b2 = createMockBuffer(44100, 2, 1000); // 8000 bytes
+    const b3 = createMockBuffer(44100, 2, 1000); // 8000 bytes
+    assert.equal(estimateAudioBufferBytes(b1), 8000);
+
+    engine.setBufferMemoryBudget(16000);
+    engine.setCachedBuffer('p1', 'project', 'a.wav', b1);
+    engine.setCachedBuffer('p1', 'project', 'b.wav', b2);
+
+    // Touch a.wav so b.wav becomes the least recently used entry
+    assert.ok(engine.getCachedBuffer('p1', 'project', 'a.wav'));
+    engine.setCachedBuffer('p1', 'project', 'c.wav', b3);
+
+    const stats = engine.getBufferMemoryStats();
+    assert.equal(stats.bufferCount, 2);
+    assert.equal(stats.totalBytes, 16000);
+    assert.equal(stats.evictionCount, 1);
+    assert.equal(engine.getCachedBuffer('p1', 'project', 'b.wav'), undefined);
+    assert.ok(engine.getCachedBuffer('p1', 'project', 'a.wav'));
+
+    // Single buffer exceeding total budget logs BUDGET_EXCEEDED
+    const oversized = createMockBuffer(44100, 2, 3000); // 24000 bytes > 16000
+    engine.setCachedBuffer('p1', 'project', 'huge.wav', oversized);
+    const errors = engine.getErrorLog();
+    assert.equal(errors[errors.length - 1]?.code, 'BUDGET_EXCEEDED');
   });
 });
