@@ -18,9 +18,12 @@ import {
   buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
   clearAutosaveDraft,
+  createProjectSnapshot,
+  listProjectSnapshots,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
   resolveSafeStoragePath,
+  restoreProjectSnapshot,
   saveAutosaveDraft,
   upsertMediaIndexEntry,
 } from '../projectStorageFs';
@@ -261,6 +264,40 @@ describe('Project autosave and recovery prompts (PR 016)', () => {
 
       assert.equal(clearAutosaveDraft(tmpDir), true);
       assert.equal(buildAutosaveRecoveryPrompt(tmpDir, 'demo').hasDraft, false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Project snapshots and restore points (PR 017)', () => {
+  it('creates, lists, and restores immutable project snapshots', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundforge-pr017-'));
+    try {
+      atomicSaveProjectFiles(tmpDir, 'demo', {
+        name: 'Pre-Mix',
+        bpm: 110,
+        tracks: [{ id: 't1', name: 'Bass', clips: [] }],
+      });
+      const snap = createProjectSnapshot(tmpDir, 'demo', 'Before Mastering');
+      assert.equal(snap.label, 'Before Mastering');
+      assert.equal(snap.trackCount, 1);
+
+      atomicSaveProjectFiles(tmpDir, 'demo', {
+        name: 'Over-Processed',
+        bpm: 140,
+        tracks: [],
+      });
+
+      const list = listProjectSnapshots(tmpDir);
+      assert.equal(list.length, 1);
+      assert.equal(list[0].snapshotId, snap.snapshotId);
+
+      const restored = restoreProjectSnapshot(tmpDir, 'demo', snap.snapshotId);
+      assert.equal(restored.name, 'Pre-Mix');
+      assert.equal(restored.bpm, 110);
+      assert.equal(restored.tracks.length, 1);
+      assert.throws(() => restoreProjectSnapshot(tmpDir, 'demo', 'missing-id'), /not found/i);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

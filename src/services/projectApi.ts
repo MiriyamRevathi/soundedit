@@ -5,6 +5,7 @@ import type {
   MediaAssetIndex,
   MissingMediaReport,
   ProjectData,
+  ProjectSnapshotSummary,
   ProjectSummary,
   RelinkMediaEntry,
   ServerCapabilities,
@@ -294,4 +295,38 @@ export async function saveProjectAutosave(project: ProjectData): Promise<{ saved
 
 export async function discardProjectAutosave(id: string): Promise<void> {
   await fetch(`/api/projects/${encodeURIComponent(id)}/autosave`, { method: 'DELETE' });
+}
+
+export async function listProjectSnapshots(id: string): Promise<ProjectSnapshotSummary[]> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/snapshots`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.snapshots ?? [];
+}
+
+export async function createProjectSnapshot(id: string, label?: string): Promise<ProjectSnapshotSummary> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/snapshots`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to create snapshot');
+  }
+  const data = await res.json();
+  return data.snapshot;
+}
+
+export async function restoreProjectSnapshot(id: string, snapshotId: string): Promise<ProjectData> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    { method: 'POST' }
+  );
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to restore snapshot');
+  }
+  const data = await res.json();
+  return data.project;
 }

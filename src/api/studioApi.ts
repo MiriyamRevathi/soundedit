@@ -5,6 +5,7 @@ import type {
   MediaAssetIndex,
   MissingMediaReport,
   ProjectData,
+  ProjectSnapshotSummary,
   ProjectSummary,
   RelinkMediaEntry,
   ServerCapabilities,
@@ -148,6 +149,33 @@ export const studioApi = {
 
   async discardProjectAutosave(id: string): Promise<{ cleared: boolean }> {
     return jsonRequest(`/api/projects/${encodeURIComponent(id)}/autosave`, { method: 'DELETE' });
+  },
+
+  async listProjectSnapshots(id: string): Promise<ProjectSnapshotSummary[]> {
+    const data = await jsonRequest<{ snapshots: ProjectSnapshotSummary[] }>(
+      `/api/projects/${encodeURIComponent(id)}/snapshots`
+    );
+    return data.snapshots;
+  },
+
+  async createProjectSnapshot(id: string, label?: string): Promise<ProjectSnapshotSummary> {
+    const data = await jsonRequest<{ snapshot: ProjectSnapshotSummary }>(
+      `/api/projects/${encodeURIComponent(id)}/snapshots`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      }
+    );
+    return data.snapshot;
+  },
+
+  async restoreProjectSnapshot(id: string, snapshotId: string): Promise<ProjectData> {
+    const data = await jsonRequest<{ project: ProjectData }>(
+      `/api/projects/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+      { method: 'POST' }
+    );
+    return data.project;
   },
 
   async uploadProjectAudio(

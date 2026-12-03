@@ -6,6 +6,7 @@ import type {
   MediaAssetIndex,
   MediaAssetIndexEntry,
   ProjectData,
+  ProjectSnapshotSummary,
 } from '../types/daw';
 import {
   CURRENT_PROJECT_SCHEMA_VERSION,
@@ -259,4 +260,97 @@ export function buildAutosaveRecoveryPrompt(
     projectUpdatedAt,
     draft: draft.project,
   };
+}
+
+interface StoredSnapshotFile {
+  snapshotId: string;
+  label: string;
+  createdAt: string;
+  project: ProjectData;
+}
+
+function sanitizeSnapshotId(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+  if (!cleaned) {
+    throw new Error('Invalid snapshot identifier');
+  }
+  return cleaned;
+}
+
+export function createProjectSnapshot(
+  projDir: string,
+  projectId: string,
+  label = 'Restore Point'
+): ProjectSnapshotSummary {
+  const { project } = loadProjectWithRecovery(projDir, projectId);
+  const snapshotsDir = resolveSafeStoragePath(projDir, 'snapshots');
+  if (!fs.existsSync(snapshotsDir)) {
+    fs.mkdirSync(snapshotsDir, { recursive: true });
+  }
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const snapshotId = sanitizeSnapshotId(`snap_${stamp}_${Math.random().toString(36).slice(2, 6)}`);
+  const cleanLabel = String(label || 'Restore Point').trim().slice(0, 80) || 'Restore Point';
+  const payload: StoredSnapshotFile = {
+    snapshotId,
+    label: cleanLabel,
+    createdAt: now.toISOString(),
+    project,
+  };
+  atomicWriteJsonFile(resolveSafeStoragePath(snapshotsDir, `${snapshotId}.json`), payload);
+  const clipCount = project.tracks.reduce((sum, t) => sum + t.clips.length, 0);
+  return {
+    snapshotId,
+    label: cleanLabel,
+    createdAt: payload.createdAt,
+    trackCount: project.tracks.length,
+    clipCount,
+  };
+}
+
+export function listProjectSnapshots(projDir: string): ProjectSnapshotSummary[] {
+  const snapshotsDir = resolveSafeStoragePath(projDir, 'snapshots');
+  if (!fs.existsSync(snapshotsDir)) return [];
+  const items: ProjectSnapshotSummary[] = [];
+  for (const fileName of fs.readdirSync(snapshotsDir)) {
+    if (!fileName.endsWith('.json')) continue;
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(resolveSafeStoragePath(snapshotsDir, fileName), 'utf-8')
+      ) as StoredSnapshotFile;
+      if (!parsed || !parsed.snapshotId || !parsed.project) continue;
+      const tracks = Array.isArray(parsed.project.tracks) ? parsed.project.tracks : [];
+      const clipCount = tracks.reduce((sum, t) => sum + (Array.isArray(t.clips) ? t.clips.length : 0), 0);
+      items.push({
+        snapshotId: parsed.snapshotId,
+        label: String(parsed.label || parsed.snapshotId),
+        createdAt: String(parsed.createdAt || ''),
+        trackCount: tracks.length,
+        clipCount,
+      });
+    } catch {
+      // skip corrupted snapshot file
+    }
+  }
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function restoreProjectSnapshot(
+  projDir: string,
+  projectId: string,
+  snapshotId: string
+): ProjectData {
+  const safeId = sanitizeSnapshotId(snapshotId);
+  const snapPath = resolveSafeStoragePath(projDir, 'snapshots', `${safeId}.json`);
+  if (!fs.existsSync(snapPath)) {
+    throw new Error('Snapshot not found');
+  }
+  const parsed = JSON.parse(fs.readFileSync(snapPath, 'utf-8')) as StoredSnapshotFile;
+  if (!parsed || !parsed.project) {
+    throw new Error('Snapshot payload is invalid');
+  }
+  return atomicSaveProjectFiles(projDir, projectId, parsed.project);
 }
