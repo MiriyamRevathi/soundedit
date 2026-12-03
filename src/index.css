@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --sf-bg: #09090b;
+  --sf-surface: #111115;
+  --sf-panel: #16161c;
+  --sf-elevated: #1e1d26;
+  --sf-border: #2a2735;
+  --sf-violet: #8b5cf6;
+  --sf-lavender: #c4b5fd;
+  --sf-pink: #f472b6;
+  --sf-rose: #fb7185;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2f2b3d #111115;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #111115;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #2f2b3d;
+  border-radius: 4px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #473f5e;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--sf-bg);
+  color: #f8f7fa;
+  overflow: hidden;
+  letter-spacing: 0.01em;
+}
+
+/* Custom precision studio range sliders — violet/lavender/soft-pink palette */
+input[type="range"].sf-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].sf-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #2b2738;
+}
+
+input[type="range"].sf-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 2px;
+  background: #c4b5fd;
+  border: 1px solid #09090b;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease;
+}
+
+input[type="range"].sf-slider:hover::-webkit-slider-thumb,
+input[type="range"].sf-slider:focus-visible::-webkit-slider-thumb {
+  background: #f472b6;
+  transform: scale(1.12);
+}
+
+input[type="range"].sf-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #2b2738;
+}
+
+input[type="range"].sf-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #c4b5fd;
+  border: 1px solid #09090b;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

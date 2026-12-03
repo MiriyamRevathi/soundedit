@@ -1,0 +1,178 @@
+import type {
+  ExportRecord,
+  LibraryAsset,
+  ProjectData,
+  ProjectSummary,
+  ServerCapabilities,
+} from '../types/daw';
+
+async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err?.error) msg = err.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const studioApi = {
+  getCapabilities(): Promise<ServerCapabilities> {
+    return jsonRequest('/api/capabilities');
+  },
+
+  async listProjects(): Promise<ProjectSummary[]> {
+    const data = await jsonRequest<{ projects: ProjectSummary[] }>('/api/projects');
+    return data.projects;
+  },
+
+  async getProject(id: string): Promise<{ project: ProjectData; recoveredFromBackup: boolean }> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}`);
+  },
+
+  async createProject(payload: {
+    name: string;
+    description: string;
+    bpm: number;
+    initialData: Partial<ProjectData>;
+  }): Promise<ProjectData> {
+    const data = await jsonRequest<{ project: ProjectData }>('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return data.project;
+  },
+
+  async saveProject(project: ProjectData): Promise<ProjectData> {
+    const data = await jsonRequest<{ project: ProjectData }>(
+      `/api/projects/${encodeURIComponent(project.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(project),
+      }
+    );
+    return data.project;
+  },
+
+  async renameProject(id: string, name: string): Promise<ProjectData> {
+    const data = await jsonRequest<{ project: ProjectData }>(
+      `/api/projects/${encodeURIComponent(id)}/rename`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      }
+    );
+    return data.project;
+  },
+
+  async duplicateProject(id: string): Promise<ProjectData> {
+    const data = await jsonRequest<{ project: ProjectData }>(
+      `/api/projects/${encodeURIComponent(id)}/duplicate`,
+      { method: 'POST' }
+    );
+    return data.project;
+  },
+
+  async deleteProject(id: string): Promise<void> {
+    await jsonRequest(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async listProjectFiles(id: string): Promise<{
+    audio: { fileName: string; sizeBytes: number; modifiedAt: string }[];
+    exports: { fileName: string; sizeBytes: number; modifiedAt: string }[];
+    assets: { fileName: string; sizeBytes: number; modifiedAt: string }[];
+  }> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/files`);
+  },
+
+  async uploadProjectAudio(
+    projectId: string,
+    fileName: string,
+    data: ArrayBuffer | Blob
+  ): Promise<{ fileName: string; sizeBytes: number; duration: number; sampleRate: number; channels: number }> {
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/audio?filename=${encodeURIComponent(fileName)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: data,
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || 'Failed to upload audio file');
+    }
+    return res.json();
+  },
+
+  async listExports(projectId: string): Promise<ExportRecord[]> {
+    const data = await jsonRequest<{ exports: ExportRecord[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/exports`
+    );
+    return data.exports;
+  },
+
+  async exportProjectAudio(
+    projectId: string,
+    wavData: ArrayBuffer,
+    options: {
+      filename: string;
+      format: 'wav' | 'mp3' | 'flac' | 'ogg';
+      sampleRate: number;
+      channels: 1 | 2;
+      bitrate: string;
+    }
+  ): Promise<ExportRecord & { downloadUrl: string }> {
+    const params = new URLSearchParams({
+      filename: options.filename,
+      format: options.format,
+      sampleRate: String(options.sampleRate),
+      channels: String(options.channels),
+      bitrate: options.bitrate,
+    });
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/exports?${params.toString()}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: wavData,
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || 'Failed to render export');
+    }
+    return res.json();
+  },
+
+  async listLibrary(): Promise<LibraryAsset[]> {
+    const data = await jsonRequest<{ assets: LibraryAsset[] }>('/api/library');
+    return data.assets;
+  },
+
+  async uploadLibraryAsset(fileName: string, data: ArrayBuffer | Blob): Promise<LibraryAsset> {
+    const res = await fetch(`/api/library?filename=${encodeURIComponent(fileName)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: data,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || 'Failed to upload library sample');
+    }
+    const parsed = await res.json();
+    return parsed.asset;
+  },
+
+  async deleteLibraryAsset(fileName: string): Promise<void> {
+    await jsonRequest(`/api/library/file/${encodeURIComponent(fileName)}`, { method: 'DELETE' });
+  },
+};

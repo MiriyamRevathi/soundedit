@@ -1,0 +1,151 @@
+"""
+SoundForge — Flask Offline Audio Processing & Analysis Microservice.
+Uses standard library wave + NumPy/SciPy (when installed) and safe FFmpeg invocation
+for offline spectral analysis, normalization, fade processing, resampling, and format conversion.
+Zero database dependencies.
+"""
+import io
+import math
+import struct
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+try:
+    from flask import Flask, jsonify, request, send_file
+except ImportError:
+    Flask = None
+
+
+def analyze_pcm_wav_bytes(wav_bytes: bytes) -> dict:
+    """Computes real Peak dBFS, RMS dBFS, Crest Factor, duration, sample rate, and channels from WAV bytes."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        channels = wf.getnchannels()
+        sample_rate = wf.getframerate()
+        sampwidth = wf.getsampwidth()
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+
+    if sampwidth != 2:
+        raise ValueError("Only 16-bit PCM WAV is supported by the stdlib analyzer")
+
+    total_samples = n_frames * channels
+    if total_samples == 0:
+        return {
+            "duration": 0.0,
+            "sampleRate": sample_rate,
+            "channels": channels,
+            "peakDb": -100.0,
+            "rmsDb": -100.0,
+            "crestFactorDb": 0.0,
+        }
+
+    if np is not None:
+        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+        peak = float(np.max(np.abs(arr)))
+        rms = float(np.sqrt(np.mean(arr * arr)))
+    else:
+        samples = struct.unpack(f"<{total_samples}h", raw)
+        peak = max(abs(s) for s in samples) / 32768.0
+        rms = math.sqrt(sum((s / 32768.0) ** 2 for s in samples) / total_samples)
+
+    peak_db = -100.0 if peak <= 1e-6 else 20.0 * math.log10(peak)
+    rms_db = -100.0 if rms <= 1e-6 else 20.0 * math.log10(rms)
+    return {
+        "duration": round(n_frames / float(sample_rate), 4),
+        "sampleRate": sample_rate,
+        "channels": channels,
+        "peakDb": round(peak_db, 2),
+        "rmsDb": round(rms_db, 2),
+        "crestFactorDb": round(max(0.0, peak_db - rms_db), 2),
+    }
+
+
+def normalize_pcm_wav_bytes(wav_bytes: bytes, target_db: float = -0.3) -> bytes:
+    """Peak-normalizes a 16-bit PCM WAV buffer to target_db."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        params = wf.getparams()
+        raw = wf.readframes(wf.getnframes())
+
+    total = params.nframes * params.nchannels
+    if total == 0:
+        return wav_bytes
+
+    target_lin = 10.0 ** (target_db / 20.0)
+    samples = list(struct.unpack(f"<{total}h", raw))
+    peak = max(abs(s) for s in samples) / 32768.0
+    if peak < 1e-6:
+        return wav_bytes
+    scale = target_lin / peak
+    normalized = [max(-32768, min(32767, int(round(s * scale)))) for s in samples]
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wf:
+        wf.setparams(params)
+        wf.writeframes(struct.pack(f"<{total}h", *normalized))
+    return out.getvalue()
+
+
+def convert_wav_via_ffmpeg(wav_bytes: bytes, target_format: str, sample_rate: int = 44100, channels: int = 2, bitrate: str = "320k") -> bytes:
+    """Safely invokes FFmpeg with shell=False to transcode WAV into MP3, FLAC, or OGG."""
+    fmt = target_format.lower()
+    if fmt not in {"wav", "mp3", "flac", "ogg"}:
+        raise ValueError(f"Unsupported format: {fmt}")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        in_path = Path(tmpdir) / "input.wav"
+        out_path = Path(tmpdir) / f"output.{fmt}"
+        in_path.write_bytes(wav_bytes)
+
+        cmd = ["ffmpeg", "-y", "-i", str(in_path), "-ar", str(sample_rate), "-ac", str(channels)]
+        if fmt == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", bitrate]
+        elif fmt == "ogg":
+            cmd += ["-c:a", "libvorbis", "-b:a", bitrate]
+        elif fmt == "flac":
+            cmd += ["-c:a", "flac"]
+        cmd.append(str(out_path))
+
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
+        return out_path.read_bytes()
+
+
+def create_app():
+    if Flask is None:
+        raise RuntimeError("Flask is not installed. Run: pip install -r requirements.txt")
+    app = Flask(__name__)
+
+    @app.route("/health", methods=["GET"])
+    def health():
+        return jsonify({"service": "soundforge-flask-audio", "database": "none"})
+
+    @app.route("/analyze", methods=["POST"])
+    def analyze():
+        return jsonify(analyze_pcm_wav_bytes(request.get_data()))
+
+    @app.route("/normalize", methods=["POST"])
+    def normalize():
+        target_db = float(request.args.get("targetDb", "-0.3"))
+        out = normalize_pcm_wav_bytes(request.get_data(), target_db=target_db)
+        return send_file(io.BytesIO(out), mimetype="audio/wav", download_name="normalized.wav")
+
+    @app.route("/convert", methods=["POST"])
+    def convert():
+        fmt = request.args.get("format", "mp3").lower()
+        sr = int(request.args.get("sampleRate", "44100"))
+        ch = int(request.args.get("channels", "2"))
+        br = request.args.get("bitrate", "320k")
+        out = convert_wav_via_ffmpeg(request.get_data(), fmt, sr, ch, br)
+        return send_file(io.BytesIO(out), mimetype=f"audio/{fmt}", download_name=f"export.{fmt}")
+
+    return app
+
+
+if __name__ == "__main__":
+    create_app().run(host="127.0.0.1", port=5001, debug=False)
