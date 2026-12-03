@@ -25,7 +25,10 @@ import {
   getGridStepSeconds,
   MIN_CLIP_DURATION_SEC,
   resetClipNonDestructiveEdits,
+  rippleDeleteRange,
+  rippleInsertGap,
   secondsToBarBeat,
+  selectClipsInRange,
   snapSecondsToMusicalGrid,
   splitClipInTracks,
   toggleGroupCollapsed,
@@ -213,5 +216,29 @@ describe('Track grouping and folder tracks (PR 027)', () => {
     const treeCollapsed = buildFolderTrackTree(assigned, collapsedGroups);
     assert.equal(treeCollapsed.folders[0].tracks.length, 1);
     assert.equal(treeCollapsed.folders[0].visibleTracks.length, 0);
+  });
+});
+
+describe('Ripple edit and range selection (PR 028)', () => {
+  it('selects clips intersecting range, ripple-deletes middle hole, and ripple-inserts gap', () => {
+    const c1 = makeClip({ id: 'c1', startTime: 0, offset: 0, duration: 4 });
+    const c2 = makeClip({ id: 'c2', startTime: 5, offset: 0, duration: 2 });
+    const tracks = [makeTrack([c1, c2])];
+
+    const selected = selectClipsInRange(tracks, { startSec: 1.5, endSec: 5.5 });
+    assert.equal(selected.length, 2);
+
+    const afterDelete = rippleDeleteRange(tracks, { startSec: 1, endSec: 3 }, () => 'c1-right');
+    assert.equal(afterDelete[0].clips.length, 3);
+    assert.equal(afterDelete[0].clips[0].duration, 1);
+    assert.equal(afterDelete[0].clips[1].startTime, 1);
+    assert.equal(afterDelete[0].clips[1].offset, 3);
+    assert.equal(afterDelete[0].clips[1].duration, 1);
+    assert.equal(afterDelete[0].clips[2].startTime, 3);
+
+    const afterInsert = rippleInsertGap(afterDelete, 1, 2, undefined, () => 'c-gap');
+    assert.equal(afterInsert[0].clips[0].startTime, 0);
+    assert.equal(afterInsert[0].clips[1].startTime, 3);
+    assert.equal(afterInsert[0].clips[2].startTime, 5);
   });
 });

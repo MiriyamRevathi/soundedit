@@ -9,6 +9,7 @@ import type {
   GridDivision,
   ProjectData,
   TimecodeParts,
+  TimelineRangeSelection,
   TrackGroup,
 } from '../types/daw';
 
@@ -447,4 +448,140 @@ export function buildFolderTrackTree(
   });
   const ungrouped = tracks.filter((t) => !t.groupId || !validGroupIds.has(t.groupId));
   return { folders, ungrouped };
+}
+
+export function selectClipsInRange(
+  tracks: readonly AudioTrack[],
+  range: TimelineRangeSelection
+): Array<{ trackId: string; clip: AudioClip }> {
+  const startSec = Math.max(0, Math.min(range.startSec, range.endSec));
+  const endSec = Math.max(startSec, Math.max(range.startSec, range.endSec));
+  if (endSec <= startSec) return [];
+  const trackFilter = range.trackIds ? new Set(range.trackIds) : null;
+
+  const hits: Array<{ trackId: string; clip: AudioClip }> = [];
+  for (const track of tracks) {
+    if (trackFilter && !trackFilter.has(track.id)) continue;
+    for (const clip of track.clips) {
+      const clipEnd = clip.startTime + clip.duration;
+      if (clipEnd > startSec && clip.startTime < endSec) {
+        hits.push({ trackId: track.id, clip });
+      }
+    }
+  }
+  return hits;
+}
+
+export function rippleDeleteRange(
+  tracks: readonly AudioTrack[],
+  range: TimelineRangeSelection,
+  createId: () => string = () => `clip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+): AudioTrack[] {
+  const startSec = Math.max(0, Math.min(range.startSec, range.endSec));
+  const endSec = Math.max(startSec, Math.max(range.startSec, range.endSec));
+  const gap = roundMs(endSec - startSec);
+  if (gap <= 0) return [...tracks];
+  const trackFilter = range.trackIds ? new Set(range.trackIds) : null;
+
+  return tracks.map((track) => {
+    if (trackFilter && !trackFilter.has(track.id)) return track;
+    const nextClips: AudioClip[] = [];
+
+    for (const clip of track.clips) {
+      const clipStart = clip.startTime;
+      const clipEnd = clip.startTime + clip.duration;
+
+      if (clipEnd <= startSec) {
+        nextClips.push(clip);
+      } else if (clipStart >= endSec) {
+        nextClips.push({ ...clip, startTime: roundMs(Math.max(0, clipStart - gap)) });
+      } else if (clipStart >= startSec && clipEnd <= endSec) {
+        // Fully inside deleted range -> removed
+        continue;
+      } else if (clipStart < startSec && clipEnd > endSec) {
+        // Range cuts a hole inside the clip -> split into left + shifted right
+        const leftDur = roundMs(startSec - clipStart);
+        const rightOffsetDelta = roundMs(endSec - clipStart);
+        const rightDur = roundMs(clipEnd - endSec);
+        if (leftDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({ ...clip, duration: leftDur });
+        }
+        if (rightDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({
+            ...clip,
+            id: createId(),
+            name: `${clip.name} (2)`,
+            startTime: roundMs(startSec),
+            offset: roundMs(clip.offset + rightOffsetDelta),
+            duration: rightDur,
+          });
+        }
+      } else if (clipStart < startSec) {
+        // Overlaps left boundary -> trim right edge
+        const leftDur = roundMs(startSec - clipStart);
+        if (leftDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({ ...clip, duration: leftDur });
+        }
+      } else {
+        // Overlaps right boundary -> trim left edge and shift to startSec
+        const trimDelta = roundMs(endSec - clipStart);
+        const nextDur = roundMs(clip.duration - trimDelta);
+        if (nextDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({
+            ...clip,
+            startTime: roundMs(startSec),
+            offset: roundMs(clip.offset + trimDelta),
+            duration: nextDur,
+          });
+        }
+      }
+    }
+
+    return { ...track, clips: nextClips };
+  });
+}
+
+export function rippleInsertGap(
+  tracks: readonly AudioTrack[],
+  atSec: number,
+  gapSec: number,
+  trackIds?: readonly string[],
+  createId: () => string = () => `clip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+): AudioTrack[] {
+  const safeAt = Math.max(0, Number.isFinite(atSec) ? atSec : 0);
+  const safeGap = Math.max(0, Number.isFinite(gapSec) ? gapSec : 0);
+  if (safeGap <= 0) return [...tracks];
+  const trackFilter = trackIds ? new Set(trackIds) : null;
+
+  return tracks.map((track) => {
+    if (trackFilter && !trackFilter.has(track.id)) return track;
+    const nextClips: AudioClip[] = [];
+
+    for (const clip of track.clips) {
+      const clipEnd = clip.startTime + clip.duration;
+      if (clipEnd <= safeAt) {
+        nextClips.push(clip);
+      } else if (clip.startTime >= safeAt) {
+        nextClips.push({ ...clip, startTime: roundMs(clip.startTime + safeGap) });
+      } else {
+        const leftDur = roundMs(safeAt - clip.startTime);
+        const rightDur = roundMs(clip.duration - leftDur);
+        if (leftDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({ ...clip, duration: leftDur });
+        }
+        if (rightDur >= MIN_CLIP_DURATION_SEC) {
+          nextClips.push({
+            ...clip,
+            id: createId(),
+            name: `${clip.name} (2)`,
+            startTime: roundMs(safeAt + safeGap),
+            offset: roundMs(clip.offset + leftDur),
+            duration: rightDur,
+          });
+        }
+      }
+    }
+
+    return { ...track, clips: nextClips };
+  });
 }
