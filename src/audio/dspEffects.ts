@@ -7,6 +7,9 @@ import type {
   DspOperationId,
   DspOperationSpec,
   DspParamValidationResult,
+  DspPreviewResult,
+  DspSelectionWindow,
+  PcmAudioData,
 } from '../types/daw';
 
 export function cloneAudioBuffer(ctx: BaseAudioContext, src: AudioBuffer): AudioBuffer {
@@ -472,4 +475,114 @@ export function validateDspOperationParams(
   }
 
   return { valid: errors.length === 0, sanitized, errors };
+}
+
+/**
+ * Deep-clones raw multi-channel Float32Array PCM buffers.
+ */
+export function clonePcmAudioData(source: PcmAudioData): PcmAudioData {
+  return {
+    sampleRate: source.sampleRate,
+    channels: source.channels.map((ch) => new Float32Array(ch)),
+  };
+}
+
+/**
+ * Resolves [startFrame, endFrame) boundaries for a time selection in PCM space.
+ */
+export function resolvePcmSelectionFrames(
+  frameCount: number,
+  sampleRate: number,
+  selection?: DspSelectionWindow | null
+): { startFrame: number; endFrame: number } {
+  if (!selection || frameCount <= 0 || sampleRate <= 0) {
+    return { startFrame: 0, endFrame: Math.max(0, frameCount) };
+  }
+  const s = Math.max(0, Math.min(frameCount, Math.floor(selection.startSec * sampleRate)));
+  const e = Math.max(s, Math.min(frameCount, Math.floor(selection.endSec * sampleRate)));
+  if (e === s) {
+    return { startFrame: 0, endFrame: frameCount };
+  }
+  return { startFrame: s, endFrame: e };
+}
+
+function measurePcmPeakDb(pcm: PcmAudioData): number {
+  let maxPeak = 0;
+  for (const ch of pcm.channels) {
+    for (let i = 0; i < ch.length; i++) {
+      const v = Math.abs(ch[i]);
+      if (Number.isFinite(v) && v > maxPeak) maxPeak = v;
+    }
+  }
+  return maxPeak > 1e-6 ? Math.max(-60, Math.round(20 * Math.log10(maxPeak) * 10) / 10) : -60;
+}
+
+/**
+ * Computes a non-destructive preview of a DSP operation on a staged PCM copy,
+ * leaving the original source buffers completely untouched.
+ */
+export function previewDspOperation(
+  source: PcmAudioData,
+  opId: DspOperationId,
+  rawParams: Record<string, unknown> = {},
+  selection: DspSelectionWindow | null = null
+): DspPreviewResult {
+  const { sanitized } = validateDspOperationParams(opId, rawParams);
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+
+  if (opId === 'gain') {
+    const mult = Math.pow(10, Number(sanitized.gainDb ?? 0) / 20);
+    for (const ch of out.channels) {
+      for (let i = startFrame; i < endFrame; i++) {
+        ch[i] = Math.max(-1, Math.min(1, ch[i] * mult));
+      }
+    }
+  } else if (opId === 'silence') {
+    for (const ch of out.channels) {
+      for (let i = startFrame; i < endFrame; i++) {
+        ch[i] = 0;
+      }
+    }
+  } else if (opId === 'reverse') {
+    for (const ch of out.channels) {
+      ch.subarray(startFrame, endFrame).reverse();
+    }
+  } else if (opId === 'normalize') {
+    let maxPeak = 0;
+    for (const ch of out.channels) {
+      for (let i = startFrame; i < endFrame; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > maxPeak) maxPeak = a;
+      }
+    }
+    if (maxPeak > 1e-6) {
+      const targetLin = Math.pow(10, Number(sanitized.targetDb ?? -0.3) / 20);
+      const scale = targetLin / maxPeak;
+      for (const ch of out.channels) {
+        for (let i = startFrame; i < endFrame; i++) {
+          ch[i] = Math.max(-1, Math.min(1, ch[i] * scale));
+        }
+      }
+    }
+  }
+
+  return {
+    operationId: opId,
+    params: sanitized,
+    selection,
+    previewPcm: out,
+    peakBeforeDb: measurePcmPeakDb(source),
+    peakAfterDb: measurePcmPeakDb(out),
+    nonDestructive: true,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Commits a non-destructive DSP preview into an independent committed PcmAudioData buffer.
+ */
+export function commitPreviewToPcm(preview: DspPreviewResult): PcmAudioData {
+  return clonePcmAudioData(preview.previewPcm);
 }

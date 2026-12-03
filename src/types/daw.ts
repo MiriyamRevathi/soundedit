@@ -815,3 +815,24 @@ export interface DspParamValidationResult {
   errors: string[];
 }
 
+export interface PcmAudioData {
+  sampleRate: number;
+  channels: Float32Array[];
+}
+
+export interface DspSelectionWindow {
+  startSec: number;
+  endSec: number;
+}
+
+export interface DspPreviewResult {
+  operationId: DspOperationId;
+  params: Record<string, number | string | boolean>;
+  selection: DspSelectionWindow | null;
+  previewPcm: PcmAudioData;
+  peakBeforeDb: number;
+  peakAfterDb: number;
+  nonDestructive: true;
+  createdAt: string;
+}
+

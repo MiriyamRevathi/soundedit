@@ -2,8 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DSP_OPERATION_REGISTRY,
+  commitPreviewToPcm,
   getDspOperationSpec,
   listDspOperations,
+  previewDspOperation,
+  resolvePcmSelectionFrames,
   validateDspOperationParams,
 } from '../dspEffects.ts';
 
@@ -25,5 +28,26 @@ describe('Phase 5 dspEffects — PR 041 DSP operation registry and parameter sch
     assert.equal(invalid.errors.length, 2);
     assert.equal(invalid.sanitized.mode, 'peak');
     assert.equal(invalid.sanitized.targetDb, -0.1);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 042 non-destructive processing preview', () => {
+  it('generates selection-scoped preview without mutating original PCM buffers', () => {
+    const source = {
+      sampleRate: 10,
+      channels: [new Float32Array([0.5, 0.5, 0.25, 0.25, 0.5, 0.5])],
+    };
+    const bounds = resolvePcmSelectionFrames(6, 10, { startSec: 0.2, endSec: 0.4 });
+    assert.deepEqual(bounds, { startFrame: 2, endFrame: 4 });
+
+    const preview = previewDspOperation(source, 'silence', {}, { startSec: 0.2, endSec: 0.4 });
+    assert.equal(preview.nonDestructive, true);
+    assert.equal(source.channels[0][2], 0.25);
+    assert.equal(preview.previewPcm.channels[0][2], 0);
+    assert.equal(preview.previewPcm.channels[0][0], 0.5);
+
+    const committed = commitPreviewToPcm(preview);
+    committed.channels[0][0] = 0;
+    assert.equal(preview.previewPcm.channels[0][0], 0.5);
   });
 });
