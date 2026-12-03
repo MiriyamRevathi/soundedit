@@ -121,6 +121,13 @@ export interface TrackGroup {
   color: string;
   volume: number;
   muted: boolean;
+  collapsed?: boolean;
+}
+
+export interface FolderTrackNode {
+  group: TrackGroup;
+  tracks: AudioTrack[];
+  visibleTracks: AudioTrack[];
 }
 
 export interface AudioTrack {

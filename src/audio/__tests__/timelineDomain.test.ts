@@ -9,11 +9,14 @@ import {
 import {
   applyClipNonDestructiveEdit,
   applyCrossfadeBetweenClips,
+  assignTrackToGroup,
   barBeatToSeconds,
+  buildFolderTrackTree,
   computeClipMovePatch,
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
   computeCrossfadeGainPair,
+  createTrackGroup,
   deleteClipFromTracks,
   detectAdjacentClipOverlap,
   duplicateClipInTracks,
@@ -25,6 +28,7 @@ import {
   secondsToBarBeat,
   snapSecondsToMusicalGrid,
   splitClipInTracks,
+  toggleGroupCollapsed,
   updateClipInTracks,
 } from '../timelineDomain';
 
@@ -187,5 +191,27 @@ describe('Timecode and bar-beat conversion utilities (PR 026)', () => {
 
     assert.equal(formatTimecodeMs(62.345).formatted, '01:02.345');
     assert.equal(formatTimecodeMs(-5).formatted, '00:00.000');
+  });
+});
+
+describe('Track grouping and folder tracks (PR 027)', () => {
+  it('creates groups, assigns tracks, toggles folder collapse, and builds folder tree', () => {
+    const t1 = makeTrack([], 't1');
+    const t2 = makeTrack([], 't2');
+    const { groups, createdGroup } = createTrackGroup([], 'Drums Bus', '#F472B6', 'grp-drums');
+    assert.equal(createdGroup.id, 'grp-drums');
+
+    const assigned = assignTrackToGroup([t1, t2], groups, 't1', 'grp-drums');
+    assert.throws(() => assignTrackToGroup(assigned, groups, 't2', 'missing'), /not found/i);
+
+    const treeOpen = buildFolderTrackTree(assigned, groups);
+    assert.equal(treeOpen.folders[0].tracks.length, 1);
+    assert.equal(treeOpen.folders[0].visibleTracks.length, 1);
+    assert.equal(treeOpen.ungrouped.length, 1);
+
+    const collapsedGroups = toggleGroupCollapsed(groups, 'grp-drums');
+    const treeCollapsed = buildFolderTrackTree(assigned, collapsedGroups);
+    assert.equal(treeCollapsed.folders[0].tracks.length, 1);
+    assert.equal(treeCollapsed.folders[0].visibleTracks.length, 0);
   });
 });
