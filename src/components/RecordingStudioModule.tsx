@@ -1,9 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, Square, Pause, Play, Save, PlusCircle, Trash2, AlertCircle } from 'lucide-react';
-import type { AudioInputDeviceInfo, MicPermissionState, ProjectData } from '../types/daw';
+import type {
+  AudioInputDeviceInfo,
+  InputMonitorConfig,
+  MicPermissionState,
+  MonitorLatencyHint,
+  ProjectData,
+} from '../types/daw';
 import { audioEngine } from '../audio/audioEngine';
 import { encodeAudioBufferToWav } from '../audio/wavEncoder';
 import {
+  InputMonitorController,
   buildAudioCaptureConstraints,
   classifyMediaDeviceError,
   enumerateAudioInputDevices,
@@ -53,6 +60,12 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
   const [selectedInputDeviceId, setSelectedInputDeviceId] = useState<string>('');
   const [micError, setMicError] = useState<string | null>(null);
   const [micHint, setMicHint] = useState<string | null>(null);
+  const [monitorConfig, setMonitorConfig] = useState<InputMonitorConfig>(() => ({
+    enabled: false,
+    gain: 0.85,
+    latencyHint: 'interactive',
+    estimatedLatencyMs: 10,
+  }));
   const [recordState, setRecordState] = useState<'idle' | 'recording' | 'paused'>('idle');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [inputPeakDb, setInputPeakDb] = useState(-60);
@@ -60,6 +73,7 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
   const [savingTakeId, setSavingTakeId] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
+  const monitorControllerRef = useRef<InputMonitorController>(new InputMonitorController());
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -72,6 +86,7 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
   const stopMicStream = () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (timerRef.current) clearInterval(timerRef.current);
+    monitorControllerRef.current.detach();
     sourceRef.current?.disconnect();
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
@@ -133,6 +148,8 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       source.connect(analyser);
+      const nextMonitorConfig = monitorControllerRef.current.attach(ctx, source);
+      setMonitorConfig(nextMonitorConfig);
       sourceRef.current = source;
       analyserRef.current = analyser;
       setMicReady(true);
@@ -449,6 +466,40 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
                       </option>
                     ))
                   )}
+                </select>
+              </label>
+
+              <label className="text-xs text-[#A8A2B8] flex items-center gap-2">
+                <span>Input Monitor</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updated = monitorControllerRef.current.update({
+                      enabled: !monitorConfig.enabled,
+                    });
+                    setMonitorConfig(updated);
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                    monitorConfig.enabled
+                      ? 'bg-[#8B5CF6]/20 border-[#8B5CF6] text-white'
+                      : 'bg-[#09090B] border-[#2A2735] text-[#A8A2B8]'
+                  }`}
+                >
+                  {monitorConfig.enabled ? `On (~${monitorConfig.estimatedLatencyMs}ms)` : 'Muted'}
+                </button>
+                <select
+                  value={monitorConfig.latencyHint}
+                  onChange={(e) => {
+                    const updated = monitorControllerRef.current.update({
+                      latencyHint: e.target.value as MonitorLatencyHint,
+                    });
+                    setMonitorConfig(updated);
+                  }}
+                  className="bg-[#09090B] border border-[#2A2735] rounded-md px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#8B5CF6]"
+                >
+                  <option value="interactive">Low Latency</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="playback">Playback</option>
                 </select>
               </label>
 
