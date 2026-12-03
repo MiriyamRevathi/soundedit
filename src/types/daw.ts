@@ -732,3 +732,21 @@ export interface CountInBeatEvent {
   gain: number;
 }
 
+export interface TakeLaneEntry {
+  id: string;
+  takeNumber: number;
+  name: string;
+  sampleRate: number;
+  durationSec: number;
+  channels: Float32Array[];
+  rating: number;
+  createdAt: string;
+}
+
+export interface CompRegionSegment {
+  id: string;
+  takeId: string;
+  startSec: number;
+  endSec: number;
+}
+
