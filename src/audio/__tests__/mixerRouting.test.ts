@@ -8,6 +8,7 @@ import {
   computeCompressorGainReductionDb,
   computeCompressorTimeCoefficients,
   computeSendContribution,
+  computeSidechainDuckGainLinear,
   createDefaultEffectChain,
   createMixerBus,
   evaluateEffectBypassAtTime,
@@ -17,6 +18,7 @@ import {
   upsertTrackSend,
   validateCompressorSettings,
   validateEqBandParams,
+  validateSidechainRoute,
 } from '../mixerRouting.ts';
 
 describe('Phase 6 mixerRouting — PR 051 explicit mixer bus routing model', () => {
@@ -138,5 +140,42 @@ describe('Phase 6 mixerRouting — PR 055 compressor attack release and knee con
     const coeff = computeCompressorTimeCoefficients(0.005, 0.2, 48000);
     assert.ok(coeff.attackCoeff < coeff.releaseCoeff);
     assert.ok(coeff.attackCoeff > 0 && coeff.releaseCoeff < 1);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 056 sidechain routing foundation', () => {
+  it('rejects self-sidechain loops and ducks target gain proportionally above threshold', () => {
+    const known = new Set(['kick', 'bass']);
+    const invalid = validateSidechainRoute(
+      {
+        id: 'sc-loop',
+        sourceTrackId: 'bass',
+        targetTrackId: 'bass',
+        thresholdDb: -18,
+        ratio: 4,
+        attackMs: 3,
+        releaseMs: 120,
+        depthDb: 12,
+        enabled: true,
+      },
+      known
+    );
+    assert.equal(invalid.valid, false);
+
+    const route = {
+      id: 'sc-duck',
+      sourceTrackId: 'kick',
+      targetTrackId: 'bass',
+      thresholdDb: -20,
+      ratio: 4,
+      attackMs: 3,
+      releaseMs: 120,
+      depthDb: 12,
+      enabled: true,
+    };
+    assert.equal(validateSidechainRoute(route, known).valid, true);
+    assert.equal(computeSidechainDuckGainLinear(0.05, route), 1); // -26 dB < -20 dB
+    const ducked = computeSidechainDuckGainLinear(0.5, route); // -6 dB -> 14 dB over
+    assert.ok(ducked < 0.5 && ducked >= Math.pow(10, -12 / 20) - 1e-4);
   });
 });
