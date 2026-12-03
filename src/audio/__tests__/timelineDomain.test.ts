@@ -7,12 +7,14 @@ import {
   type AudioTrack,
 } from '../../types/daw';
 import {
+  applyClipNonDestructiveEdit,
   computeClipMovePatch,
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
   deleteClipFromTracks,
   duplicateClipInTracks,
   MIN_CLIP_DURATION_SEC,
+  resetClipNonDestructiveEdits,
   splitClipInTracks,
   updateClipInTracks,
 } from '../timelineDomain';
@@ -100,5 +102,27 @@ describe('Deterministic clip move and trim operations (PR 022)', () => {
       offset: 4.4,
       duration: MIN_CLIP_DURATION_SEC,
     });
+  });
+});
+
+describe('Non-destructive clip edit metadata (PR 023)', () => {
+  it('applies clamped non-destructive edits without mutating source asset fields and supports reset', () => {
+    const clip = makeClip();
+    const edited = applyClipNonDestructiveEdit(
+      clip,
+      { reversed: true, playbackRate: 10, pitchSemitones: -40, regionMuted: true },
+      'Reverse & Pitch'
+    );
+    assert.equal(edited.fileName, clip.fileName);
+    assert.equal(edited.sourceDuration, clip.sourceDuration);
+    assert.equal(edited.edits?.reversed, true);
+    assert.equal(edited.edits?.playbackRate, 4);
+    assert.equal(edited.edits?.pitchSemitones, -24);
+    assert.equal(edited.edits?.regionMuted, true);
+    assert.deepEqual(edited.edits?.editHistory, ['Reverse & Pitch']);
+    assert.equal(clip.edits, undefined);
+
+    const reset = resetClipNonDestructiveEdits(edited);
+    assert.equal(reset.edits, undefined);
   });
 });

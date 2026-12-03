@@ -65,6 +65,14 @@ export interface TrackEffects {
   };
 }
 
+export interface ClipEditMetadata {
+  reversed?: boolean;
+  pitchSemitones?: number;
+  playbackRate?: number;
+  regionMuted?: boolean;
+  editHistory?: string[];
+}
+
 export interface AudioClip {
   id: string;
   name: string;
@@ -78,6 +86,7 @@ export interface AudioClip {
   fadeOut: number;
   gain: number;
   color: string;
+  edits?: ClipEditMetadata;
 }
 
 export interface TrackGroup {
