@@ -2,6 +2,8 @@ import type {
   EffectBypassKeyframe,
   EffectChainSlot,
   EffectSlotId,
+  EqBand,
+  EqBandValidationResult,
   MixerBusKind,
   MixerBusNode,
   SendRouteConfig,
@@ -192,4 +194,113 @@ export function evaluateEffectBypassAtTime(
     .sort((a, b) => a.timeSec - b.timeSec);
   if (relevant.length === 0) return fallbackBypass;
   return relevant[relevant.length - 1].bypassed;
+}
+
+/**
+ * Validates and clamps parametric EQ band frequency (20Hz-20kHz), gain (-18..+18 dB),
+ * and Q factor (0.1..18) against sample rate Nyquist bounds.
+ */
+export function validateEqBandParams(
+  band: EqBand,
+  sampleRate: number = 44100
+): EqBandValidationResult {
+  const warnings: string[] = [];
+  const nyquistLimit = Math.min(20000, Math.max(1000, sampleRate * 0.45));
+
+  let frequency = Number.isFinite(band.frequency) ? band.frequency : 1000;
+  if (frequency < 20) {
+    warnings.push(`Frequency ${frequency}Hz clamped to 20Hz minimum.`);
+    frequency = 20;
+  } else if (frequency > nyquistLimit) {
+    warnings.push(`Frequency ${frequency}Hz clamped to ${Math.round(nyquistLimit)}Hz Nyquist limit.`);
+    frequency = nyquistLimit;
+  }
+
+  let gain = Number.isFinite(band.gain) ? band.gain : 0;
+  if (gain < -18 || gain > 18) {
+    warnings.push(`Gain ${gain}dB clamped to [-18, +18] dB.`);
+    gain = Math.max(-18, Math.min(18, gain));
+  }
+
+  let q = Number.isFinite(band.q) ? band.q : 1.0;
+  if (q < 0.1 || q > 18) {
+    warnings.push(`Q factor ${q} clamped to [0.1, 18].`);
+    q = Math.max(0.1, Math.min(18, q));
+  }
+
+  return {
+    valid: warnings.length === 0,
+    sanitized: { ...band, frequency, gain, q },
+    warnings,
+  };
+}
+
+/**
+ * Computes digital biquad coefficients and exact magnitude response in dB at probeHz
+ * using the Audio EQ Cookbook formulas for peaking, lowshelf, and highshelf bands.
+ */
+export function computeBiquadMagnitudeDb(
+  band: EqBand,
+  probeHz: number,
+  sampleRate: number = 44100
+): number {
+  if (!band.enabled) return 0;
+  const { sanitized } = validateEqBandParams(band, sampleRate);
+  const f0 = sanitized.frequency;
+  const q = sanitized.q;
+  const gainDb = sanitized.gain;
+
+  const w0 = (2 * Math.PI * f0) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * q);
+  const A = Math.pow(10, gainDb / 40);
+
+  let b0 = 1;
+  let b1 = 0;
+  let b2 = 0;
+  let a0 = 1;
+  let a1 = 0;
+  let a2 = 0;
+
+  if (sanitized.type === 'peaking') {
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW0;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW0;
+    a2 = 1 - alpha / A;
+  } else if (sanitized.type === 'lowshelf') {
+    const beta = Math.sqrt(A) / Math.max(0.1, q);
+    const twoSqrtAAlpha = beta * sinW0;
+    b0 = A * (A + 1 - (A - 1) * cosW0 + twoSqrtAAlpha);
+    b1 = 2 * A * (A - 1 - (A + 1) * cosW0);
+    b2 = A * (A + 1 - (A - 1) * cosW0 - twoSqrtAAlpha);
+    a0 = A + 1 + (A - 1) * cosW0 + twoSqrtAAlpha;
+    a1 = -2 * (A - 1 + (A + 1) * cosW0);
+    a2 = A + 1 + (A - 1) * cosW0 - twoSqrtAAlpha;
+  } else if (sanitized.type === 'highshelf') {
+    const beta = Math.sqrt(A) / Math.max(0.1, q);
+    const twoSqrtAAlpha = beta * sinW0;
+    b0 = A * (A + 1 + (A - 1) * cosW0 + twoSqrtAAlpha);
+    b1 = -2 * A * (A - 1 + (A + 1) * cosW0);
+    b2 = A * (A + 1 + (A - 1) * cosW0 - twoSqrtAAlpha);
+    a0 = A + 1 - (A - 1) * cosW0 + twoSqrtAAlpha;
+    a1 = 2 * (A - 1 - (A + 1) * cosW0);
+    a2 = A + 1 - (A - 1) * cosW0 - twoSqrtAAlpha;
+  }
+
+  const w = (2 * Math.PI * Math.max(1, Math.min(sampleRate / 2, probeHz))) / sampleRate;
+  const cosW = Math.cos(w);
+  const sinW = Math.sin(w);
+  const cos2W = Math.cos(2 * w);
+  const sin2W = Math.sin(2 * w);
+
+  const numRe = b0 + b1 * cosW + b2 * cos2W;
+  const numIm = -b1 * sinW - b2 * sin2W;
+  const denRe = a0 + a1 * cosW + a2 * cos2W;
+  const denIm = -a1 * sinW - a2 * sin2W;
+
+  const mag = Math.hypot(numRe, numIm) / Math.max(1e-12, Math.hypot(denRe, denIm));
+  return Math.round(20 * Math.log10(Math.max(1e-6, mag)) * 100) / 100;
 }

@@ -968,3 +968,9 @@ export interface EffectBypassKeyframe {
   bypassed: boolean;
 }
 
+export interface EqBandValidationResult {
+  valid: boolean;
+  sanitized: EqBand;
+  warnings: string[];
+}
+
