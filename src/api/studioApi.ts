@@ -6,6 +6,7 @@ import type {
   MediaAssetIndex,
   MissingMediaReport,
   ProjectData,
+  ProjectPortabilityReport,
   ProjectSnapshotSummary,
   ProjectSummary,
   RelinkMediaEntry,
@@ -191,6 +192,10 @@ export const studioApi = {
       { method: 'POST' }
     );
     return data.project;
+  },
+
+  async verifyProjectPortability(id: string): Promise<ProjectPortabilityReport> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/portability`);
   },
 
   async uploadProjectAudio(

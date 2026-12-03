@@ -403,6 +403,23 @@ export interface ProjectSnapshotSummary {
   clipCount: number;
 }
 
+export interface ProjectPortabilityIssue {
+  severity: 'error' | 'warning';
+  code: 'MISSING_MEDIA' | 'EXTERNAL_LIBRARY_REF' | 'MISSING_BACKUP' | 'UNSAFE_PATH' | 'INVALID_SCHEMA';
+  message: string;
+}
+
+export interface ProjectPortabilityReport {
+  projectId: string;
+  portable: boolean;
+  selfContained: boolean;
+  hasBackup: boolean;
+  schemaVersion: number;
+  externalLibraryClips: string[];
+  missingMediaCount: number;
+  issues: ProjectPortabilityIssue[];
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

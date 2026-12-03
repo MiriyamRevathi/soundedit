@@ -28,6 +28,7 @@ import {
   restoreProjectSnapshot,
   saveAutosaveDraft,
   upsertMediaIndexEntry,
+  verifyProjectPortability,
 } from './src/services/projectStorageFs';
 
 const execFileAsync = promisify(execFile);
@@ -1035,6 +1036,21 @@ async function startServer() {
       }
       const project = restoreProjectSnapshot(projDir, id, req.params.snapshotId);
       res.json({ project });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Project portability verification
+  app.get('/api/projects/:id/portability', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json(verifyProjectPortability(projDir, id, LIBRARY_ROOT));
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
