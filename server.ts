@@ -4,12 +4,11 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import { stampProjectSchemaVersion } from './src/services/projectSchema';
 import {
-  CURRENT_PROJECT_SCHEMA_VERSION,
-  migrateProjectData,
-  stampProjectSchemaVersion,
-  validateProjectPayload,
-} from './src/services/projectSchema';
+  atomicSaveProjectFiles,
+  loadProjectWithRecovery,
+} from './src/services/projectStorageFs';
 
 const execFileAsync = promisify(execFile);
 
@@ -734,33 +733,12 @@ async function startServer() {
     try {
       const id = sanitizeId(req.params.id);
       const projDir = resolveSafePath(PROJECTS_ROOT, id);
-      const jsonPath = resolveSafePath(projDir, 'project.json');
-      const backupPath = resolveSafePath(projDir, 'project.backup.json');
       if (!fs.existsSync(projDir)) {
         res.status(404).json({ error: 'Project not found' });
         return;
       }
 
-      let recoveredFromBackup = false;
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
-      } catch {
-        if (fs.existsSync(backupPath)) {
-          parsed = JSON.parse(fs.readFileSync(backupPath, 'utf-8'));
-          fs.writeFileSync(jsonPath, JSON.stringify(parsed, null, 2), 'utf-8');
-          recoveredFromBackup = true;
-        } else {
-          throw new Error('Project file corrupted and no backup available');
-        }
-      }
-
-      const migrated = migrateProjectData({ ...parsed, id });
-      res.json({
-        project: migrated.project,
-        recoveredFromBackup,
-        migratedFromVersion: migrated.migrated ? migrated.fromVersion : null,
-      });
+      res.json(loadProjectWithRecovery(projDir, id));
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -775,32 +753,7 @@ async function startServer() {
         res.status(404).json({ error: 'Project not found' });
         return;
       }
-      const payload = req.body;
-      const validation = validateProjectPayload(payload);
-      if (!validation.valid) {
-        res.status(400).json({ error: validation.errors[0] || 'Invalid project payload' });
-        return;
-      }
-
-      const jsonPath = resolveSafePath(projDir, 'project.json');
-      const backupPath = resolveSafePath(projDir, 'project.backup.json');
-      const tempPath = resolveSafePath(projDir, 'project.tmp.json');
-
-      if (fs.existsSync(jsonPath)) {
-        fs.copyFileSync(jsonPath, backupPath);
-      }
-
-      const migrated = migrateProjectData({ ...(payload as Record<string, unknown>), id });
-      const updated = stampProjectSchemaVersion({
-        ...migrated.project,
-        id,
-        schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
-        updatedAt: new Date().toISOString(),
-      });
-      const serialized = JSON.stringify(updated, null, 2);
-      fs.writeFileSync(tempPath, serialized, 'utf-8');
-      fs.renameSync(tempPath, jsonPath);
-
+      const updated = atomicSaveProjectFiles(projDir, id, req.body);
       res.json({ project: updated });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
