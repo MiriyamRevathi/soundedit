@@ -326,6 +326,17 @@ export interface AudioCompatibilityMatrixEntry {
   passed: boolean;
 }
 
+export type DspSignalStageTopology = 'serial' | 'parallel-blend' | 'parallel-send' | 'bus';
+
+export interface DspSignalStageDescriptor {
+  order: number;
+  id: string;
+  nodeType: string;
+  topology: DspSignalStageTopology;
+  owner: 'track' | 'master';
+  description: string;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

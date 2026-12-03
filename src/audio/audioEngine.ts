@@ -16,6 +16,7 @@ import type {
   BufferOwnershipMode,
   ClipScheduleWindow,
   DisposeEngineOptions,
+  DspSignalStageDescriptor,
   EqBand,
   MasterSettings,
   MeterSnapshot,
@@ -1453,6 +1454,28 @@ export class SoundForgeAudioEngine {
 }
 
 export const audioEngine = new SoundForgeAudioEngine();
+
+export const DSP_SIGNAL_FLOW_STAGES: readonly DspSignalStageDescriptor[] = [
+  { order: 1, id: 'track-input', nodeType: 'GainNode', topology: 'serial', owner: 'track', description: 'Track clip summing input gain' },
+  { order: 2, id: 'fx-pre-gain', nodeType: 'GainNode', topology: 'serial', owner: 'track', description: 'Pre-FX trim gain in dB' },
+  { order: 3, id: 'high-pass', nodeType: 'BiquadFilterNode', topology: 'serial', owner: 'track', description: 'Track high-pass filter' },
+  { order: 4, id: 'low-pass', nodeType: 'BiquadFilterNode', topology: 'serial', owner: 'track', description: 'Track low-pass filter' },
+  { order: 5, id: 'track-eq', nodeType: 'BiquadFilterNode[]', topology: 'serial', owner: 'track', description: '5-band parametric track EQ' },
+  { order: 6, id: 'track-compressor', nodeType: 'DynamicsCompressorNode', topology: 'serial', owner: 'track', description: 'Track dynamics compressor' },
+  { order: 7, id: 'distortion-blend', nodeType: 'WaveShaperNode + GainNode', topology: 'parallel-blend', owner: 'track', description: '2x oversampled distortion wet/dry mix' },
+  { order: 8, id: 'time-fx-sends', nodeType: 'DelayNode / ConvolverNode', topology: 'parallel-send', owner: 'track', description: 'Parallel Delay, damped Echo, and Convolution Reverb sends' },
+  { order: 9, id: 'track-panner', nodeType: 'StereoPannerNode', topology: 'serial', owner: 'track', description: 'Stereo panner (-1 to +1)' },
+  { order: 10, id: 'track-fader', nodeType: 'GainNode', topology: 'serial', owner: 'track', description: 'Mute/solo/group-scaled channel fader' },
+  { order: 11, id: 'track-analyser', nodeType: 'AnalyserNode', topology: 'serial', owner: 'track', description: 'Post-fader VU/peak metering tap' },
+  { order: 12, id: 'master-eq', nodeType: 'BiquadFilterNode[]', topology: 'bus', owner: 'master', description: 'Master 5-band parametric EQ (bypassable)' },
+  { order: 13, id: 'master-compressor', nodeType: 'DynamicsCompressorNode', topology: 'bus', owner: 'master', description: 'Master glue compressor' },
+  { order: 14, id: 'master-limiter', nodeType: 'DynamicsCompressorNode', topology: 'bus', owner: 'master', description: 'Master brickwall ceiling limiter' },
+  { order: 15, id: 'master-fader', nodeType: 'GainNode', topology: 'bus', owner: 'master', description: 'Master output fader feeding destination & stereo/FFT analysers' },
+];
+
+export function getDspSignalFlowStages(): readonly DspSignalStageDescriptor[] {
+  return DSP_SIGNAL_FLOW_STAGES;
+}
 
 export function getClipDurationSafe(clip: AudioClip): number {
   return Math.max(0.05, clip.duration);
