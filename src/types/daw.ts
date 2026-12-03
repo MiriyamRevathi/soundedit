@@ -1049,3 +1049,12 @@ export interface PdcCompensationPlan {
   tracks: TrackLatencyCompensation[];
 }
 
+export interface RoutingGraphValidationResult {
+  valid: boolean;
+  hasCycles: boolean;
+  cycleNodes: string[];
+  unreachableToMaster: string[];
+  danglingReferences: string[];
+  errors: string[];
+}
+
