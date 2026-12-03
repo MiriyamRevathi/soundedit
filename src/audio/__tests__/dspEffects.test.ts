@@ -4,6 +4,9 @@ import {
   DSP_OPERATION_REGISTRY,
   applyFadePcm,
   commitPreviewToPcm,
+  crossfadePcmBuffers,
+  deClickRegionPcm,
+  deClickSpliceBoundary,
   evaluateFadeCurve,
   getDspOperationSpec,
   listDspOperations,
@@ -74,5 +77,35 @@ describe('Phase 5 dspEffects — PR 043 selection-aware fade curves', () => {
     assert.equal(faded.channels[0][2], 0);
     assert.equal(faded.channels[0][5], 1.0);
     assert.equal(faded.channels[0][8], 1.0);
+  });
+});
+
+describe('Phase 5 dspEffects — PR 044 crossfade and de-click processing', () => {
+  it('blends outgoing and incoming buffers with equal-power overlap', () => {
+    const a = { sampleRate: 10, channels: [new Float32Array(6).fill(1.0)] };
+    const b = { sampleRate: 10, channels: [new Float32Array(6).fill(1.0)] };
+    const blended = crossfadePcmBuffers(a, b, 0.2, 'equal-power');
+
+    assert.equal(blended.overlapFrames, 2);
+    assert.equal(blended.pcm.channels[0].length, 10);
+    assert.ok(Math.abs(blended.pcm.channels[0][0] - 1.0) < 1e-6);
+    assert.ok(Math.abs(blended.pcm.channels[0][9] - 1.0) < 1e-6);
+  });
+
+  it('repairs impulse click transients and smooths splice discontinuities', () => {
+    const clicky = {
+      sampleRate: 100,
+      channels: [new Float32Array([0.1, 0.1, 0.95, 0.1, 0.1, -0.5, 0.5, 0.5])],
+    };
+    const repaired = deClickRegionPcm(clicky, 0.7);
+    assert.ok(repaired.repairedSamples >= 1);
+    assert.ok(Math.abs(repaired.pcm.channels[0][2] - 0.1) < 1e-5);
+
+    const smoothed = deClickSpliceBoundary(
+      { sampleRate: 100, channels: [new Float32Array([0, 0, 0, 0, 1, 1, 1, 1])] },
+      4,
+      2
+    );
+    assert.ok(smoothed.channels[0][4] > 0.2 && smoothed.channels[0][4] < 0.8);
   });
 });

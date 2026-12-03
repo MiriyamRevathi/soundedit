@@ -4,6 +4,8 @@
  */
 
 import type {
+  CrossfadeBlendResult,
+  DeClickReport,
   DspOperationId,
   DspOperationSpec,
   DspParamValidationResult,
@@ -571,6 +573,9 @@ export function previewDspOperation(
     const curve = (sanitized.curve as FadeCurveType) ?? 'equal-power';
     const faded = applyFadePcm(out, opId === 'fade-in' ? 'in' : 'out', curve, selection);
     out.channels = faded.channels;
+  } else if (opId === 'de-click') {
+    const sensitivity = Number(sanitized.sensitivity ?? 0.45);
+    out.channels = deClickRegionPcm(out, sensitivity, selection).pcm.channels;
   }
 
   return {
@@ -642,4 +647,121 @@ export function applyFadePcm(
     }
   }
   return out;
+}
+
+/**
+ * Crossfades two PCM segments over overlapSec using equal-power or shaped curves.
+ */
+export function crossfadePcmBuffers(
+  outgoing: PcmAudioData,
+  incoming: PcmAudioData,
+  overlapSec: number,
+  curve: FadeCurveType = 'equal-power'
+): CrossfadeBlendResult {
+  const sampleRate = outgoing.sampleRate || incoming.sampleRate || 44100;
+  const outLen = outgoing.channels[0]?.length ?? 0;
+  const inLen = incoming.channels[0]?.length ?? 0;
+  const overlapFrames = Math.max(
+    0,
+    Math.min(outLen, inLen, Math.round(Math.max(0, overlapSec) * sampleRate))
+  );
+  const channelCount = Math.max(1, Math.max(outgoing.channels.length, incoming.channels.length));
+  const totalFrames = outLen + inLen - overlapFrames;
+  const channels = Array.from({ length: channelCount }, () => new Float32Array(totalFrames));
+
+  for (let chIdx = 0; chIdx < channelCount; chIdx++) {
+    const outSrc = outgoing.channels[Math.min(chIdx, outgoing.channels.length - 1)] ?? new Float32Array(0);
+    const inSrc = incoming.channels[Math.min(chIdx, incoming.channels.length - 1)] ?? new Float32Array(0);
+    const dst = channels[chIdx];
+    const spliceStart = outLen - overlapFrames;
+
+    for (let i = 0; i < spliceStart; i++) {
+      dst[i] = outSrc[i] ?? 0;
+    }
+    for (let i = 0; i < overlapFrames; i++) {
+      const progress = overlapFrames === 1 ? 0.5 : i / (overlapFrames - 1);
+      const outGain = evaluateFadeCurve(progress, curve, 'out');
+      const inGain = evaluateFadeCurve(progress, curve, 'in');
+      dst[spliceStart + i] = (outSrc[spliceStart + i] ?? 0) * outGain + (inSrc[i] ?? 0) * inGain;
+    }
+    for (let i = overlapFrames; i < inLen; i++) {
+      dst[spliceStart + overlapFrames + (i - overlapFrames)] = inSrc[i] ?? 0;
+    }
+  }
+
+  return {
+    pcm: { sampleRate, channels },
+    overlapFrames,
+    curve,
+  };
+}
+
+/**
+ * Smooths an edit discontinuity at spliceFrame across a centered radius window.
+ */
+export function deClickSpliceBoundary(
+  source: PcmAudioData,
+  spliceFrame: number,
+  radiusFrames: number = 16
+): PcmAudioData {
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const center = Math.max(1, Math.min(totalFrames - 2, Math.floor(spliceFrame)));
+  const r = Math.max(1, Math.min(radiusFrames, center, totalFrames - 1 - center));
+
+  for (const ch of out.channels) {
+    const leftAnchor = ch[center - r];
+    const rightAnchor = ch[center + r];
+    for (let i = -r + 1; i < r; i++) {
+      const alpha = (i + r) / (2 * r);
+      const linearBridge = leftAnchor * (1 - alpha) + rightAnchor * alpha;
+      const distNorm = Math.abs(i) / r;
+      const blend = 1 - distNorm;
+      ch[center + i] = ch[center + i] * (1 - blend) + linearBridge * blend;
+    }
+  }
+  return out;
+}
+
+/**
+ * Detects and repairs isolated impulse click transients inside a selection window
+ * by interpolating outlier sample spikes against local neighbor averages.
+ */
+export function deClickRegionPcm(
+  source: PcmAudioData,
+  sensitivity: number = 0.45,
+  selection: DspSelectionWindow | null = null
+): DeClickReport {
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+  const clampedSens = Math.max(0.05, Math.min(1, Number.isFinite(sensitivity) ? sensitivity : 0.45));
+  const threshold = 1.05 - clampedSens * 0.85;
+
+  let repairedSamples = 0;
+  let maxTransientDelta = 0;
+
+  for (const ch of out.channels) {
+    const orig = new Float32Array(ch);
+    const lo = Math.max(1, startFrame);
+    const hi = Math.min(ch.length - 1, endFrame);
+    for (let i = lo; i < hi; i++) {
+      const prev = orig[i - 1];
+      const next = orig[i + 1];
+      const avgNeighbor = 0.5 * (prev + next);
+      const delta = Math.abs(orig[i] - avgNeighbor);
+      const neighborSpread = Math.abs(next - prev);
+      if (delta > maxTransientDelta) maxTransientDelta = delta;
+      if (delta > threshold && delta > neighborSpread * 2.5) {
+        ch[i] = avgNeighbor;
+        repairedSamples++;
+      }
+    }
+  }
+
+  return {
+    pcm: out,
+    repairedSamples,
+    maxTransientDelta: Math.round(maxTransientDelta * 10000) / 10000,
+  };
 }
