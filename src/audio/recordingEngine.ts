@@ -3,6 +3,8 @@ import type {
   InputMonitorConfig,
   MicPermissionState,
   MonitorLatencyHint,
+  PunchRangeConfig,
+  PunchRecordingState,
   RecordingDeviceStatus,
   RecordingFormatCandidate,
   RecordingFormatNegotiation,
@@ -413,4 +415,78 @@ export class InputMonitorController {
   isAttached(): boolean {
     return this.sourceNode !== null && this.gainNode !== null;
   }
+}
+
+export interface PunchRangeValidation {
+  valid: boolean;
+  normalized: PunchRangeConfig;
+  error: string | null;
+}
+
+/**
+ * Validates and normalizes punch-in / punch-out boundaries and pre-roll duration.
+ */
+export function validatePunchRange(config: PunchRangeConfig): PunchRangeValidation {
+  const preRollSec = Number.isFinite(config.preRollSec) ? Math.max(0, config.preRollSec) : 0;
+  const punchInSec = Number.isFinite(config.punchInSec) ? Math.max(0, config.punchInSec) : 0;
+  const punchOutSec = Number.isFinite(config.punchOutSec) ? Math.max(0, config.punchOutSec) : 0;
+
+  if (config.enabled && punchOutSec <= punchInSec) {
+    return {
+      valid: false,
+      normalized: { enabled: config.enabled, punchInSec, punchOutSec, preRollSec },
+      error: 'Punch-out time must be strictly greater than punch-in time.',
+    };
+  }
+
+  return {
+    valid: true,
+    normalized: { enabled: config.enabled, punchInSec, punchOutSec, preRollSec },
+    error: null,
+  };
+}
+
+export interface PunchGateDecision {
+  state: PunchRecordingState;
+  shouldCapture: boolean;
+  shouldStop: boolean;
+}
+
+/**
+ * Evaluates whether the transport playhead is in pre-roll, inside the punch window,
+ * or past punch-out for automated punch recording.
+ */
+export function evaluatePunchGate(playheadSec: number, config: PunchRangeConfig): PunchGateDecision {
+  if (!config.enabled) {
+    return { state: 'punched-in', shouldCapture: true, shouldStop: false };
+  }
+  const pos = Number.isFinite(playheadSec) ? playheadSec : 0;
+  if (pos < config.punchInSec) {
+    return { state: 'pre-roll', shouldCapture: false, shouldStop: false };
+  }
+  if (pos < config.punchOutSec) {
+    return { state: 'punched-in', shouldCapture: true, shouldStop: false };
+  }
+  return { state: 'punched-out', shouldCapture: false, shouldStop: true };
+}
+
+/**
+ * Trims multi-channel Float32 PCM buffers captured during a punch pass to the exact
+ * [punchInSec, punchOutSec] interval relative to captureStartSec.
+ */
+export function trimChannelDataToPunchWindow(
+  channels: Float32Array[],
+  sampleRate: number,
+  captureStartSec: number,
+  punchConfig: PunchRangeConfig
+): Float32Array[] {
+  if (!punchConfig.enabled || channels.length === 0 || sampleRate <= 0) {
+    return channels.map((ch) => new Float32Array(ch));
+  }
+  const totalFrames = channels[0]?.length ?? 0;
+  const relStartSec = Math.max(0, punchConfig.punchInSec - captureStartSec);
+  const relEndSec = Math.max(relStartSec, punchConfig.punchOutSec - captureStartSec);
+  const startFrame = Math.min(totalFrames, Math.max(0, Math.round(relStartSec * sampleRate)));
+  const endFrame = Math.min(totalFrames, Math.max(startFrame, Math.round(relEndSec * sampleRate)));
+  return channels.map((ch) => ch.slice(startFrame, endFrame));
 }

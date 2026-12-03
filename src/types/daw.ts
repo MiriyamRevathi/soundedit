@@ -707,3 +707,12 @@ export interface InputMonitorConfig {
   estimatedLatencyMs: number;
 }
 
+export interface PunchRangeConfig {
+  enabled: boolean;
+  punchInSec: number;
+  punchOutSec: number;
+  preRollSec: number;
+}
+
+export type PunchRecordingState = 'idle' | 'pre-roll' | 'punched-in' | 'punched-out';
+

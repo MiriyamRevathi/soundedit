@@ -8,9 +8,12 @@ import {
   createRecordingDeviceStatus,
   enumerateAudioInputDevices,
   estimateRoundTripLatencyMs,
+  evaluatePunchGate,
   negotiateRecordingFormat,
   queryMicPermissionState,
   resolveSelectedInputDeviceId,
+  trimChannelDataToPunchWindow,
+  validatePunchRange,
 } from '../recordingEngine.ts';
 
 describe('Phase 4 recordingEngine — PR 031 mic permission and device state', () => {
@@ -184,5 +187,48 @@ describe('Phase 4 recordingEngine — PR 034 input monitoring and latency contro
     controller.detach();
     assert.equal(disconnected, true);
     assert.equal(controller.isAttached(), false);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 035 punch-in and punch-out recording', () => {
+  it('validates punch ranges and rejects inverted boundaries when enabled', () => {
+    const bad = validatePunchRange({ enabled: true, punchInSec: 10, punchOutSec: 8, preRollSec: 2 });
+    assert.equal(bad.valid, false);
+    assert.ok(bad.error);
+
+    const good = validatePunchRange({ enabled: true, punchInSec: 4, punchOutSec: 10, preRollSec: -1 });
+    assert.equal(good.valid, true);
+    assert.equal(good.normalized.preRollSec, 0);
+  });
+
+  it('evaluates pre-roll, punched-in, and punched-out gates cleanly', () => {
+    const cfg = { enabled: true, punchInSec: 4, punchOutSec: 8, preRollSec: 2 };
+    assert.deepEqual(evaluatePunchGate(2.5, cfg), {
+      state: 'pre-roll',
+      shouldCapture: false,
+      shouldStop: false,
+    });
+    assert.deepEqual(evaluatePunchGate(5.0, cfg), {
+      state: 'punched-in',
+      shouldCapture: true,
+      shouldStop: false,
+    });
+    assert.deepEqual(evaluatePunchGate(8.0, cfg), {
+      state: 'punched-out',
+      shouldCapture: false,
+      shouldStop: true,
+    });
+  });
+
+  it('trims Float32 channels accurately to the punch-in/out window', () => {
+    const sr = 10;
+    const ch = new Float32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const trimmed = trimChannelDataToPunchWindow([ch], sr, 1.0, {
+      enabled: true,
+      punchInSec: 1.2,
+      punchOutSec: 1.6,
+      preRollSec: 0,
+    });
+    assert.deepEqual(Array.from(trimmed[0]), [2, 3, 4, 5]);
   });
 });
