@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import type { AudioClip, AudioTrack, ProjectData } from '../types/daw';
 import { audioEngine } from '../audio/audioEngine';
+import {
+  computeClipMovePatch,
+  computeClipTrimLeftPatch,
+  computeClipTrimRightPatch,
+} from '../audio/timelineDomain';
 
 interface TimelineEditorModuleProps {
   project: ProjectData;
@@ -167,30 +172,35 @@ export const TimelineEditorModule: React.FC<TimelineEditorModuleProps> = ({
       const dt = dx / zoomPxPerSec;
 
       if (dragState.mode === 'move') {
-        const nextStart = Math.max(0, snapValue(dragState.origStartTime + dt));
-        onUpdateClip(dragState.trackId, dragState.clipId, {
-          startTime: Number(nextStart.toFixed(3)),
-        });
-      } else if (dragState.mode === 'trim-right') {
-        const maxDur = Math.max(0.1, dragState.sourceDuration - dragState.origOffset);
-        const nextDur = Math.max(0.1, Math.min(maxDur, snapValue(dragState.origDuration + dt)));
-        onUpdateClip(dragState.trackId, dragState.clipId, {
-          duration: Number(nextDur.toFixed(3)),
-        });
-      } else if (dragState.mode === 'trim-left') {
-        const clampedDt = Math.max(
-          -dragState.origOffset,
-          Math.min(dragState.origDuration - 0.1, dt)
+        onUpdateClip(
+          dragState.trackId,
+          dragState.clipId,
+          computeClipMovePatch(dragState.origStartTime, dt, snapValue)
         );
-        const nextStart = Math.max(0, snapValue(dragState.origStartTime + clampedDt));
-        const actualDt = nextStart - dragState.origStartTime;
-        const nextOffset = Math.max(0, dragState.origOffset + actualDt);
-        const nextDur = Math.max(0.1, dragState.origDuration - actualDt);
-        onUpdateClip(dragState.trackId, dragState.clipId, {
-          startTime: Number(nextStart.toFixed(3)),
-          offset: Number(nextOffset.toFixed(3)),
-          duration: Number(nextDur.toFixed(3)),
-        });
+      } else if (dragState.mode === 'trim-right') {
+        onUpdateClip(
+          dragState.trackId,
+          dragState.clipId,
+          computeClipTrimRightPatch(
+            dragState.origOffset,
+            dragState.origDuration,
+            dragState.sourceDuration,
+            dt,
+            snapValue
+          )
+        );
+      } else if (dragState.mode === 'trim-left') {
+        onUpdateClip(
+          dragState.trackId,
+          dragState.clipId,
+          computeClipTrimLeftPatch(
+            dragState.origStartTime,
+            dragState.origOffset,
+            dragState.origDuration,
+            dt,
+            snapValue
+          )
+        );
       }
     };
     const handleUp = () => setDragState(null);

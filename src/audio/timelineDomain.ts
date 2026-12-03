@@ -1,5 +1,63 @@
 import type { AudioClip, AudioTrack, ProjectData } from '../types/daw';
 
+export const MIN_CLIP_DURATION_SEC = 0.1;
+
+function roundMs(sec: number): number {
+  return Number(sec.toFixed(3));
+}
+
+export function computeClipMovePatch(
+  origStartTime: number,
+  deltaSec: number,
+  snapFn: (sec: number) => number = (s) => s
+): Pick<AudioClip, 'startTime'> {
+  const safeStart = Number.isFinite(origStartTime) ? origStartTime : 0;
+  const safeDelta = Number.isFinite(deltaSec) ? deltaSec : 0;
+  const nextStart = Math.max(0, snapFn(safeStart + safeDelta));
+  return { startTime: roundMs(nextStart) };
+}
+
+export function computeClipTrimRightPatch(
+  origOffset: number,
+  origDuration: number,
+  sourceDuration: number,
+  deltaSec: number,
+  snapFn: (sec: number) => number = (s) => s
+): Pick<AudioClip, 'duration'> {
+  const safeOffset = Math.max(0, Number.isFinite(origOffset) ? origOffset : 0);
+  const safeSourceDur = Math.max(MIN_CLIP_DURATION_SEC, Number.isFinite(sourceDuration) ? sourceDuration : origDuration);
+  const maxDur = Math.max(MIN_CLIP_DURATION_SEC, safeSourceDur - safeOffset);
+  const safeDelta = Number.isFinite(deltaSec) ? deltaSec : 0;
+  const nextDur = Math.max(MIN_CLIP_DURATION_SEC, Math.min(maxDur, snapFn(origDuration + safeDelta)));
+  return { duration: roundMs(nextDur) };
+}
+
+export function computeClipTrimLeftPatch(
+  origStartTime: number,
+  origOffset: number,
+  origDuration: number,
+  deltaSec: number,
+  snapFn: (sec: number) => number = (s) => s
+): Pick<AudioClip, 'startTime' | 'offset' | 'duration'> {
+  const safeStart = Math.max(0, Number.isFinite(origStartTime) ? origStartTime : 0);
+  const safeOffset = Math.max(0, Number.isFinite(origOffset) ? origOffset : 0);
+  const safeDur = Math.max(MIN_CLIP_DURATION_SEC, Number.isFinite(origDuration) ? origDuration : MIN_CLIP_DURATION_SEC);
+  const safeDelta = Number.isFinite(deltaSec) ? deltaSec : 0;
+
+  const clampedDt = Math.max(-safeOffset, Math.min(safeDur - MIN_CLIP_DURATION_SEC, safeDelta));
+  const nextStart = Math.max(0, snapFn(safeStart + clampedDt));
+  const actualDt = Math.max(-safeOffset, Math.min(safeDur - MIN_CLIP_DURATION_SEC, nextStart - safeStart));
+  const finalStart = Math.max(0, safeStart + actualDt);
+  const nextOffset = Math.max(0, safeOffset + actualDt);
+  const nextDur = Math.max(MIN_CLIP_DURATION_SEC, safeDur - actualDt);
+
+  return {
+    startTime: roundMs(finalStart),
+    offset: roundMs(nextOffset),
+    duration: roundMs(nextDur),
+  };
+}
+
 export function updateClipInTracks(
   tracks: readonly AudioTrack[],
   trackId: string,
