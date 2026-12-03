@@ -1028,3 +1028,24 @@ export interface MeterBallisticsState {
   clipped: boolean;
 }
 
+export interface TrackLatencyNode {
+  id: string;
+  insertChain: EffectChainSlot[];
+  customLatencySamples?: Record<string, number>;
+}
+
+export interface TrackLatencyCompensation {
+  trackId: string;
+  intrinsicLatencySamples: number;
+  pathLatencySamples: number;
+  compensationDelaySamples: number;
+  compensationDelayMs: number;
+}
+
+export interface PdcCompensationPlan {
+  sampleRate: number;
+  maxPathLatencySamples: number;
+  maxPathLatencyMs: number;
+  tracks: TrackLatencyCompensation[];
+}
+

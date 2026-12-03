@@ -5,9 +5,11 @@ import {
   assignTrackOutputBus,
   buildDefaultMasterBus,
   computeBiquadMagnitudeDb,
+  computeChainLatencySamples,
   computeCompressorGainReductionDb,
   computeCompressorTimeCoefficients,
   computeEqualPowerStereoPanGains,
+  computePluginDelayCompensation,
   computeSendContribution,
   computeSidechainDuckGainLinear,
   createDefaultEffectChain,
@@ -229,5 +231,40 @@ describe('Phase 6 mixerRouting — PR 058 mixer meter ballistics and peak hold',
     // Clipping transient latches clipped state
     meter = stepMeterBallistics(meter, 1.05, 0.6, 0.016);
     assert.equal(meter.clipped, true);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 059 latency reporting and compensation design', () => {
+  it('sums active chain latencies and computes exact PDC alignment delays across bus paths', () => {
+    const master = buildDefaultMasterBus();
+    const drumBus = createMixerBus('bus-drums', 'Drums', 'submix', MASTER_BUS_ID);
+    const buses = [master, drumBus];
+    const assignments = assignTrackOutputBus([], buses, 'kick', 'bus-drums');
+
+    const kickChain = [{ slotId: 'compressor' as const, bypassed: false, wetMix: 1 }]; // 64
+    const synthChain = [{ slotId: 'eq' as const, bypassed: false, wetMix: 1 }]; // 0
+    const busChains = {
+      'bus-drums': [{ slotId: 'reverb' as const, bypassed: false, wetMix: 0.4 }], // 128
+    };
+
+    assert.equal(computeChainLatencySamples(kickChain), 64);
+
+    const plan = computePluginDelayCompensation(
+      [
+        { id: 'kick', insertChain: kickChain },
+        { id: 'synth', insertChain: synthChain },
+      ],
+      assignments,
+      buses,
+      busChains,
+      48000
+    );
+
+    assert.equal(plan.maxPathLatencySamples, 192);
+    const kickPdc = plan.tracks.find((t) => t.trackId === 'kick');
+    const synthPdc = plan.tracks.find((t) => t.trackId === 'synth');
+    assert.equal(kickPdc?.compensationDelaySamples, 0);
+    assert.equal(synthPdc?.compensationDelaySamples, 192);
+    assert.equal(synthPdc?.compensationDelayMs, 4);
   });
 });

@@ -11,10 +11,13 @@ import type {
   MeterBallisticsState,
   MixerBusKind,
   MixerBusNode,
+  PdcCompensationPlan,
   SendRouteConfig,
   SidechainRouteConfig,
   SidechainValidationResult,
   TrackBusAssignment,
+  TrackLatencyCompensation,
+  TrackLatencyNode,
   TrackVolumePanEvaluation,
 } from '../types/daw';
 import { evaluateAutomationLaneAtTime } from './timelineDomain';
@@ -529,5 +532,86 @@ export function stepMeterBallistics(
     peakHoldLinear: Math.round(nextPeakHold * 100000) / 100000,
     peakHoldRemainingSec: Math.round(nextHoldRem * 10000) / 10000,
     clipped: prev.clipped || peakIn >= 1.0,
+  };
+}
+
+export const DEFAULT_SLOT_LATENCY_SAMPLES: Record<EffectSlotId, number> = {
+  eq: 0,
+  compressor: 64,
+  distortion: 16,
+  chorus: 32,
+  delay: 0,
+  reverb: 128,
+};
+
+/**
+ * Sums non-bypassed insert effect latencies in samples for a single mixer channel.
+ */
+export function computeChainLatencySamples(
+  insertChain: EffectChainSlot[],
+  customLatencySamples?: Record<string, number>
+): number {
+  let total = 0;
+  for (const slot of insertChain) {
+    if (slot.bypassed) continue;
+    const override = customLatencySamples?.[slot.slotId];
+    const samples =
+      typeof override === 'number' && Number.isFinite(override) && override >= 0
+        ? Math.floor(override)
+        : DEFAULT_SLOT_LATENCY_SAMPLES[slot.slotId] ?? 0;
+    total += samples;
+  }
+  return total;
+}
+
+/**
+ * Calculates Plugin Delay Compensation (PDC) delays per track so all parallel paths
+ * through submix buses arrive phase-aligned at Master Out.
+ */
+export function computePluginDelayCompensation(
+  nodes: TrackLatencyNode[],
+  assignments: TrackBusAssignment[],
+  buses: MixerBusNode[],
+  busChains: Record<string, EffectChainSlot[]> = {},
+  sampleRate: number = 48000
+): PdcCompensationPlan {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
+  const pathTotals = nodes.map((node) => {
+    const intrinsicLatencySamples = computeChainLatencySamples(
+      node.insertChain,
+      node.customLatencySamples
+    );
+    const route = resolveTrackEffectiveRoute(node.id, assignments, buses);
+    let busLatency = 0;
+    for (const busId of route.path) {
+      const chain = busChains[busId];
+      if (chain) busLatency += computeChainLatencySamples(chain);
+    }
+    return {
+      trackId: node.id,
+      intrinsicLatencySamples,
+      pathLatencySamples: intrinsicLatencySamples + busLatency,
+    };
+  });
+
+  const maxPathLatencySamples = pathTotals.reduce(
+    (max, item) => Math.max(max, item.pathLatencySamples),
+    0
+  );
+
+  const tracks: TrackLatencyCompensation[] = pathTotals.map((item) => {
+    const compensationDelaySamples = Math.max(0, maxPathLatencySamples - item.pathLatencySamples);
+    return {
+      ...item,
+      compensationDelaySamples,
+      compensationDelayMs: Math.round((compensationDelaySamples / safeRate) * 100000) / 100,
+    };
+  });
+
+  return {
+    sampleRate: safeRate,
+    maxPathLatencySamples,
+    maxPathLatencyMs: Math.round((maxPathLatencySamples / safeRate) * 100000) / 100,
+    tracks,
   };
 }
