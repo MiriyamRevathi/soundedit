@@ -1,5 +1,6 @@
 import type {
   AutosaveRecoveryPrompt,
+  DuplicateAssetMatch,
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
@@ -169,6 +170,13 @@ export async function getProjectMediaIndex(id: string, rebuild = false): Promise
   return data.index;
 }
 
+export async function findDuplicateMediaAssets(id: string): Promise<DuplicateAssetMatch[]> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/media-duplicates`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.duplicates ?? [];
+}
+
 export async function checkMissingMedia(id: string): Promise<MissingMediaReport> {
   const res = await fetch(`/api/projects/${encodeURIComponent(id)}/missing-media`);
   if (!res.ok) {
@@ -197,7 +205,15 @@ export async function uploadProjectAudio(
   projectId: string,
   fileName: string,
   binary: ArrayBuffer | Blob
-): Promise<{ fileName: string; sizeBytes: number; duration: number; sampleRate: number; channels: number }> {
+): Promise<{
+  fileName: string;
+  sizeBytes: number;
+  duration: number;
+  sampleRate: number;
+  channels: number;
+  sha256?: string;
+  duplicateOf?: string | null;
+}> {
   const byteLength = binary instanceof ArrayBuffer ? binary.byteLength : binary.size;
   const header = binary instanceof ArrayBuffer ? new Uint8Array(binary, 0, Math.min(16, binary.byteLength)) : undefined;
   const check = validateAudioUpload(fileName, byteLength, header, { maxBytes: MAX_PROJECT_AUDIO_UPLOAD_BYTES });

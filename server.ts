@@ -17,7 +17,10 @@ import {
   buildAutosaveRecoveryPrompt,
   buildProjectMediaIndex,
   clearAutosaveDraft,
+  computeBufferSha256,
   createProjectSnapshot,
+  findDuplicateAssetByHash,
+  listDuplicateMediaGroups,
   listProjectSnapshots,
   loadProjectWithRecovery,
   readOrBuildProjectMediaIndex,
@@ -894,6 +897,20 @@ async function startServer() {
     }
   });
 
+  app.get('/api/projects/:id/media-duplicates', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json({ duplicates: listDuplicateMediaGroups(projDir, id) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   // Missing media detection & relink workflow
   app.get('/api/projects/:id/missing-media', (req, res) => {
     try {
@@ -1050,21 +1067,39 @@ async function startServer() {
           res.status(400).json({ error: uploadCheck.error || 'Invalid audio upload' });
           return;
         }
+        const projDir = resolveSafePath(PROJECTS_ROOT, id);
+        const sha256 = computeBufferSha256(bodyBuf);
+        const duplicate = findDuplicateAssetByHash(projDir, id, sha256);
+        if (req.query.dedupe === 'true' && duplicate) {
+          res.status(200).json({
+            fileName: duplicate.fileName,
+            sizeBytes: duplicate.sizeBytes,
+            duration: duplicate.duration,
+            sampleRate: duplicate.sampleRate,
+            channels: duplicate.channels,
+            sha256,
+            duplicateOf: duplicate.fileName,
+          });
+          return;
+        }
         fs.writeFileSync(targetPath, bodyBuf);
         const meta = ext === '.wav' ? readWavMetadataFromFile(targetPath) : { duration: 0, sampleRate: 44100, channels: 2 };
-        upsertMediaIndexEntry(resolveSafePath(PROJECTS_ROOT, id), id, {
+        upsertMediaIndexEntry(projDir, id, {
           fileName: finalName,
           ext,
           sizeBytes: bodyBuf.length,
           duration: meta.duration,
           sampleRate: meta.sampleRate,
           channels: meta.channels,
+          sha256,
           indexedAt: new Date().toISOString(),
         });
         res.status(201).json({
           fileName: finalName,
           sizeBytes: bodyBuf.length,
           ...meta,
+          sha256,
+          duplicateOf: duplicate ? duplicate.fileName : null,
         });
       } catch (err) {
         res.status(400).json({ error: (err as Error).message });
