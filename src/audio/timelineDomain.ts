@@ -4,6 +4,7 @@ import type {
   ClipCrossfadeSpec,
   ClipEditMetadata,
   CrossfadeCurve,
+  GridDivision,
   ProjectData,
 } from '../types/daw';
 
@@ -275,4 +276,53 @@ export function applyCrossfadeBetweenClips(
   });
 
   return { clips: nextClips, spec };
+}
+
+export function normalizeBpm(bpm: number): number {
+  if (!Number.isFinite(bpm)) return 120;
+  return Math.max(40, Math.min(240, bpm));
+}
+
+export function getGridStepSeconds(
+  bpm: number,
+  timeSignature: readonly [number, number] = [4, 4],
+  division: GridDivision = '1/8'
+): number {
+  const safeBpm = normalizeBpm(bpm);
+  const numerator = Number.isFinite(timeSignature[0]) && timeSignature[0] > 0 ? timeSignature[0] : 4;
+  const denominator = Number.isFinite(timeSignature[1]) && timeSignature[1] > 0 ? timeSignature[1] : 4;
+  const beatSec = (60 / safeBpm) * (4 / denominator);
+
+  switch (division) {
+    case '1/1':
+      return beatSec * numerator;
+    case '1/2':
+      return beatSec * 2;
+    case '1/4':
+      return beatSec;
+    case '1/8':
+      return beatSec / 2;
+    case '1/16':
+      return beatSec / 4;
+    case '1/32':
+      return beatSec / 8;
+    case 'triplet-8':
+      return beatSec / 3;
+    default:
+      return beatSec / 2;
+  }
+}
+
+export function snapSecondsToMusicalGrid(
+  sec: number,
+  bpm: number,
+  timeSignature: readonly [number, number] = [4, 4],
+  division: GridDivision = '1/8',
+  enabled = true
+): number {
+  const safeSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  if (!enabled) return safeSec;
+  const step = getGridStepSeconds(bpm, timeSignature, division);
+  if (step <= 0) return safeSec;
+  return Math.max(0, Math.round(safeSec / step) * step);
 }
