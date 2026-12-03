@@ -73,6 +73,16 @@ export interface ClipEditMetadata {
   editHistory?: string[];
 }
 
+export type CrossfadeCurve = 'linear' | 'equal-power';
+
+export interface ClipCrossfadeSpec {
+  leftClipId: string;
+  rightClipId: string;
+  startSec: number;
+  durationSec: number;
+  curve: CrossfadeCurve;
+}
+
 export interface AudioClip {
   id: string;
   name: string;
