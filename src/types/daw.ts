@@ -338,6 +338,22 @@ export interface DspSignalStageDescriptor {
   description: string;
 }
 
+export interface MediaAssetIndexEntry {
+  fileName: string;
+  ext: string;
+  sizeBytes: number;
+  duration: number;
+  sampleRate: number;
+  channels: number;
+  indexedAt: string;
+}
+
+export interface MediaAssetIndex {
+  projectId: string;
+  updatedAt: string;
+  entries: MediaAssetIndexEntry[];
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',

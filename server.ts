@@ -7,7 +7,11 @@ import { createServer as createViteServer } from 'vite';
 import { stampProjectSchemaVersion } from './src/services/projectSchema';
 import {
   atomicSaveProjectFiles,
+  buildProjectMediaIndex,
   loadProjectWithRecovery,
+  readOrBuildProjectMediaIndex,
+  readWavMetadataFromFile,
+  upsertMediaIndexEntry,
 } from './src/services/projectStorageFs';
 
 const execFileAsync = promisify(execFile);
@@ -859,6 +863,23 @@ async function startServer() {
     }
   });
 
+  // Media asset metadata index
+  app.get('/api/projects/:id/media-index', (req, res) => {
+    try {
+      const id = sanitizeId(req.params.id);
+      const projDir = resolveSafePath(PROJECTS_ROOT, id);
+      if (!fs.existsSync(projDir)) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const rebuild = req.query.rebuild === 'true';
+      const index = rebuild ? buildProjectMediaIndex(projDir, id) : readOrBuildProjectMediaIndex(projDir, id);
+      res.json({ index });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   // Upload raw binary audio file into project/audio/
   app.post(
     '/api/projects/:id/audio',
@@ -884,7 +905,16 @@ async function startServer() {
           return;
         }
         fs.writeFileSync(targetPath, bodyBuf);
-        const meta = ext === '.wav' ? readWavMeta(targetPath) : { duration: 0, sampleRate: 44100, channels: 2 };
+        const meta = ext === '.wav' ? readWavMetadataFromFile(targetPath) : { duration: 0, sampleRate: 44100, channels: 2 };
+        upsertMediaIndexEntry(resolveSafePath(PROJECTS_ROOT, id), id, {
+          fileName: finalName,
+          ext,
+          sizeBytes: bodyBuf.length,
+          duration: meta.duration,
+          sampleRate: meta.sampleRate,
+          channels: meta.channels,
+          indexedAt: new Date().toISOString(),
+        });
         res.status(201).json({
           fileName: finalName,
           sizeBytes: bodyBuf.length,

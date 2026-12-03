@@ -1,6 +1,7 @@
 import type {
   ExportRecord,
   LibraryAsset,
+  MediaAssetIndex,
   ProjectData,
   ProjectSummary,
   ServerCapabilities,
@@ -145,6 +146,16 @@ export async function listProjectFiles(id: string): Promise<{
   const res = await fetch(`/api/projects/${encodeURIComponent(id)}/files`);
   if (!res.ok) return { audio: [], exports: [], assets: [] };
   return res.json();
+}
+
+export async function getProjectMediaIndex(id: string, rebuild = false): Promise<MediaAssetIndex> {
+  const qs = rebuild ? '?rebuild=true' : '';
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/media-index${qs}`);
+  if (!res.ok) {
+    throw new Error('Failed to load project media index');
+  }
+  const data = await res.json();
+  return data.index;
 }
 
 export async function uploadProjectAudio(

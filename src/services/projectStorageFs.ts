@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ProjectData } from '../types/daw';
+import type { MediaAssetIndex, MediaAssetIndexEntry, ProjectData } from '../types/daw';
 import {
   CURRENT_PROJECT_SCHEMA_VERSION,
   migrateProjectData,
@@ -86,4 +86,92 @@ export function loadProjectWithRecovery(
     recoveredFromBackup,
     migratedFromVersion: migrated.migrated ? migrated.fromVersion : null,
   };
+}
+
+export function readWavMetadataFromFile(filePath: string): { duration: number; sampleRate: number; channels: number } {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(44);
+    fs.readSync(fd, header, 0, 44, 0);
+    fs.closeSync(fd);
+    if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WAVE') {
+      const channels = header.readUInt16LE(22) || 2;
+      const sampleRate = header.readUInt32LE(24) || 44100;
+      const byteRate = header.readUInt32LE(28) || sampleRate * channels * 2;
+      const dataSize = header.readUInt32LE(40);
+      return {
+        channels,
+        sampleRate,
+        duration: Number((dataSize / Math.max(1, byteRate)).toFixed(2)),
+      };
+    }
+  } catch {
+    // fallback for unreadable/non-RIFF files
+  }
+  return { channels: 2, sampleRate: 44100, duration: 0 };
+}
+
+export function buildProjectMediaIndex(projDir: string, projectId: string): MediaAssetIndex {
+  const audioDir = resolveSafeStoragePath(projDir, 'audio');
+  const indexPath = resolveSafeStoragePath(projDir, 'assets', 'media-index.json');
+  const entries: MediaAssetIndexEntry[] = [];
+  const now = new Date().toISOString();
+
+  if (fs.existsSync(audioDir)) {
+    for (const fileName of fs.readdirSync(audioDir).sort()) {
+      const fullPath = resolveSafeStoragePath(audioDir, fileName);
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      const ext = path.extname(fileName).toLowerCase();
+      const meta = ext === '.wav' ? readWavMetadataFromFile(fullPath) : { duration: 0, sampleRate: 44100, channels: 2 };
+      entries.push({
+        fileName,
+        ext,
+        sizeBytes: stat.size,
+        duration: meta.duration,
+        sampleRate: meta.sampleRate,
+        channels: meta.channels,
+        indexedAt: now,
+      });
+    }
+  }
+
+  const index: MediaAssetIndex = {
+    projectId,
+    updatedAt: now,
+    entries,
+  };
+  atomicWriteJsonFile(indexPath, index);
+  return index;
+}
+
+export function readOrBuildProjectMediaIndex(projDir: string, projectId: string): MediaAssetIndex {
+  const indexPath = resolveSafeStoragePath(projDir, 'assets', 'media-index.json');
+  if (fs.existsSync(indexPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as MediaAssetIndex;
+      if (parsed && Array.isArray(parsed.entries)) {
+        return parsed;
+      }
+    } catch {
+      // rebuild below
+    }
+  }
+  return buildProjectMediaIndex(projDir, projectId);
+}
+
+export function upsertMediaIndexEntry(
+  projDir: string,
+  projectId: string,
+  entry: MediaAssetIndexEntry
+): MediaAssetIndex {
+  const current = readOrBuildProjectMediaIndex(projDir, projectId);
+  const filtered = current.entries.filter((item) => item.fileName !== entry.fileName);
+  const next: MediaAssetIndex = {
+    projectId,
+    updatedAt: new Date().toISOString(),
+    entries: [...filtered, entry].sort((a, b) => a.fileName.localeCompare(b.fileName)),
+  };
+  atomicWriteJsonFile(resolveSafeStoragePath(projDir, 'assets', 'media-index.json'), next);
+  return next;
 }
