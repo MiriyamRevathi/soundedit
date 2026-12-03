@@ -1,4 +1,9 @@
-import type { MixerBusKind, MixerBusNode, TrackBusAssignment } from '../types/daw';
+import type {
+  MixerBusKind,
+  MixerBusNode,
+  SendRouteConfig,
+  TrackBusAssignment,
+} from '../types/daw';
 
 export const MASTER_BUS_ID = 'bus-master';
 
@@ -87,4 +92,45 @@ export function resolveTrackEffectiveRoute(
     effectiveGain: mutedByBus ? 0 : Math.round(effectiveGain * 10000) / 10000,
     mutedByBus,
   };
+}
+
+/**
+ * Adds or updates an aux send route between a track/bus source and an aux return bus.
+ */
+export function upsertTrackSend(
+  sends: SendRouteConfig[],
+  send: SendRouteConfig
+): SendRouteConfig[] {
+  const clampedLevel = Math.max(0, Math.min(1.5, Number.isFinite(send.level) ? send.level : 0));
+  const normalized: SendRouteConfig = { ...send, level: clampedLevel };
+  const idx = sends.findIndex((s) => s.id === send.id);
+  if (idx === -1) return [...sends, normalized];
+  return sends.map((s, i) => (i === idx ? normalized : s));
+}
+
+/**
+ * Removes an aux send route by id.
+ */
+export function removeTrackSend(sends: SendRouteConfig[], sendId: string): SendRouteConfig[] {
+  return sends.filter((s) => s.id !== sendId);
+}
+
+/**
+ * Computes effective linear send feed into an aux return bus, accounting for
+ * pre-fader vs post-fader tapping, source mute, send mute, and return bus gain.
+ */
+export function computeSendContribution(
+  send: SendRouteConfig,
+  sourceState: { volume: number; mute: boolean },
+  returnBus?: MixerBusNode | null
+): number {
+  if (send.muted) return 0;
+  if (returnBus?.mute) return 0;
+  // Post-fader sends obey source track mute and track fader volume; pre-fader sends tap before fader
+  if (!send.preFader && sourceState.mute) return 0;
+
+  const tapGain = send.preFader ? 1.0 : Math.max(0, Math.min(1.5, sourceState.volume));
+  const sendGain = Math.max(0, Math.min(1.5, send.level));
+  const returnGain = returnBus ? Math.max(0, Math.min(1.5, returnBus.volume)) : 1.0;
+  return Math.round(tapGain * sendGain * returnGain * 10000) / 10000;
 }
