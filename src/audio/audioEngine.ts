@@ -1,8 +1,10 @@
 import type {
   AudioBufferMemoryStats,
+  AudioCapabilityMode,
   AudioCapabilityReport,
   AudioChannelLayout,
   AudioClip,
+  AudioCompatibilityMatrixEntry,
   AudioEngineErrorRecord,
   AudioEngineLifecycleSnapshot,
   AudioEngineLifecycleState,
@@ -241,6 +243,72 @@ export function detectAudioCapabilities(
     preferredSampleRate: null,
     fallbackReason: 'Web Audio API is not supported in this environment.',
   };
+}
+
+export interface BrowserAudioCompatibilityProfile {
+  id: string;
+  label: string;
+  env: AudioEnvironmentLike | undefined;
+  expectedMode: AudioCapabilityMode;
+  expectedCanRecord: boolean;
+}
+
+export const DEFAULT_BROWSER_AUDIO_PROFILES: readonly BrowserAudioCompatibilityProfile[] = [
+  {
+    id: 'modern-chromium-firefox',
+    label: 'Modern Desktop (AudioContext + Offline + Mic)',
+    env: {
+      AudioContext: (class {}) as unknown as typeof AudioContext,
+      OfflineAudioContext: (class {}) as unknown as typeof OfflineAudioContext,
+      navigator: { mediaDevices: { getUserMedia: async () => null } },
+    },
+    expectedMode: 'realtime',
+    expectedCanRecord: true,
+  },
+  {
+    id: 'legacy-webkit-safari',
+    label: 'Legacy WebKit (webkitAudioContext, no mic)',
+    env: {
+      webkitAudioContext: (class {}) as unknown as typeof AudioContext,
+      OfflineAudioContext: (class {}) as unknown as typeof OfflineAudioContext,
+    },
+    expectedMode: 'realtime',
+    expectedCanRecord: false,
+  },
+  {
+    id: 'offline-worker-fallback',
+    label: 'Offline Render Fallback (OfflineAudioContext only)',
+    env: {
+      OfflineAudioContext: (class {}) as unknown as typeof OfflineAudioContext,
+    },
+    expectedMode: 'offline-only',
+    expectedCanRecord: false,
+  },
+  {
+    id: 'unsupported-headless',
+    label: 'Unsupported / SSR Environment',
+    env: undefined,
+    expectedMode: 'unsupported',
+    expectedCanRecord: false,
+  },
+];
+
+export function evaluateAudioCompatibilityMatrix(
+  profiles: readonly BrowserAudioCompatibilityProfile[] = DEFAULT_BROWSER_AUDIO_PROFILES
+): AudioCompatibilityMatrixEntry[] {
+  return profiles.map((profile) => {
+    const report = detectAudioCapabilities(profile.env);
+    const passed =
+      report.mode === profile.expectedMode && report.hasMediaDevices === profile.expectedCanRecord;
+    return {
+      id: profile.id,
+      label: profile.label,
+      expectedMode: profile.expectedMode,
+      expectedCanRecord: profile.expectedCanRecord,
+      report,
+      passed,
+    };
+  });
 }
 
 export interface BufferOwnershipRecord {
