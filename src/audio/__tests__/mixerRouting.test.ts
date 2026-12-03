@@ -4,6 +4,7 @@ import {
   MASTER_BUS_ID,
   assignTrackOutputBus,
   buildDefaultMasterBus,
+  computeBiquadMagnitudeDb,
   computeSendContribution,
   createDefaultEffectChain,
   createMixerBus,
@@ -12,6 +13,7 @@ import {
   reorderEffectChain,
   resolveTrackEffectiveRoute,
   upsertTrackSend,
+  validateEqBandParams,
 } from '../mixerRouting.ts';
 
 describe('Phase 6 mixerRouting — PR 051 explicit mixer bus routing model', () => {
@@ -81,5 +83,34 @@ describe('Phase 6 mixerRouting — PR 053 effect chain reorder and bypass automa
     assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 1, false), false);
     assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 4, false), true);
     assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 8, false), false);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 054 parametric EQ band controls and Q validation', () => {
+  it('validates Q/frequency/gain bounds and evaluates accurate biquad center response', () => {
+    const clamped = validateEqBandParams({
+      id: 'b1',
+      label: 'Mid',
+      type: 'peaking',
+      frequency: 1000,
+      gain: 25,
+      q: 0.01,
+      enabled: true,
+    });
+    assert.equal(clamped.valid, false);
+    assert.equal(clamped.sanitized.gain, 18);
+    assert.equal(clamped.sanitized.q, 0.1);
+
+    const bell = {
+      id: 'b2',
+      label: 'Presence',
+      type: 'peaking' as const,
+      frequency: 1000,
+      gain: 6,
+      q: 2.0,
+      enabled: true,
+    };
+    assert.ok(Math.abs(computeBiquadMagnitudeDb(bell, 1000, 44100) - 6) < 0.05);
+    assert.ok(Math.abs(computeBiquadMagnitudeDb(bell, 100, 44100)) < 0.2);
   });
 });
