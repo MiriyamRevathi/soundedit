@@ -716,3 +716,19 @@ export interface PunchRangeConfig {
 
 export type PunchRecordingState = 'idle' | 'pre-roll' | 'punched-in' | 'punched-out';
 
+export interface CountInConfig {
+  enabled: boolean;
+  bars: 0 | 1 | 2 | 4;
+  clickGain: number;
+  accentDownbeat: boolean;
+}
+
+export interface CountInBeatEvent {
+  bar: number;
+  beat: number;
+  timeSec: number;
+  isDownbeat: boolean;
+  frequencyHz: number;
+  gain: number;
+}
+
