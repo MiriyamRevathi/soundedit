@@ -3,6 +3,12 @@
  * reverb impulse generation, waveshaper distortion curves, and spectral gate noise reduction.
  */
 
+import type {
+  DspOperationId,
+  DspOperationSpec,
+  DspParamValidationResult,
+} from '../types/daw';
+
 export function cloneAudioBuffer(ctx: BaseAudioContext, src: AudioBuffer): AudioBuffer {
   const out = ctx.createBuffer(src.numberOfChannels, src.length, src.sampleRate);
   for (let ch = 0; ch < src.numberOfChannels; ch++) {
@@ -268,4 +274,202 @@ export function createDistortionCurve(drive: number): Float32Array<ArrayBuffer> 
     }
   }
   return curve;
+}
+
+export const DSP_OPERATION_REGISTRY: Record<DspOperationId, DspOperationSpec> = {
+  gain: {
+    id: 'gain',
+    label: 'Gain Trim',
+    category: 'amplitude',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'gainDb', label: 'Gain', type: 'number', min: -48, max: 24, step: 0.5, unit: 'dB', defaultValue: 0 },
+    ],
+  },
+  normalize: {
+    id: 'normalize',
+    label: 'Normalize',
+    category: 'amplitude',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      {
+        key: 'mode',
+        label: 'Mode',
+        type: 'enum',
+        enumValues: ['peak', 'rms', 'lufs'],
+        defaultValue: 'peak',
+      },
+      { key: 'targetDb', label: 'Target', type: 'number', min: -36, max: -0.1, step: 0.1, unit: 'dB', defaultValue: -0.3 },
+    ],
+  },
+  'fade-in': {
+    id: 'fade-in',
+    label: 'Fade In',
+    category: 'envelope',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'durationSec', label: 'Duration', type: 'number', min: 0.005, max: 30, step: 0.01, unit: 's', defaultValue: 0.25 },
+      {
+        key: 'curve',
+        label: 'Curve',
+        type: 'enum',
+        enumValues: ['linear', 'equal-power', 'exponential', 'logarithmic', 's-curve'],
+        defaultValue: 'equal-power',
+      },
+    ],
+  },
+  'fade-out': {
+    id: 'fade-out',
+    label: 'Fade Out',
+    category: 'envelope',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'durationSec', label: 'Duration', type: 'number', min: 0.005, max: 30, step: 0.01, unit: 's', defaultValue: 0.25 },
+      {
+        key: 'curve',
+        label: 'Curve',
+        type: 'enum',
+        enumValues: ['linear', 'equal-power', 'exponential', 'logarithmic', 's-curve'],
+        defaultValue: 'equal-power',
+      },
+    ],
+  },
+  crossfade: {
+    id: 'crossfade',
+    label: 'Crossfade',
+    category: 'envelope',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'overlapSec', label: 'Overlap', type: 'number', min: 0.002, max: 10, step: 0.005, unit: 's', defaultValue: 0.05 },
+      { key: 'equalPower', label: 'Equal Power', type: 'boolean', defaultValue: true },
+    ],
+  },
+  'de-click': {
+    id: 'de-click',
+    label: 'De-Click Repair',
+    category: 'repair',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'sensitivity', label: 'Sensitivity', type: 'number', min: 0.05, max: 1, step: 0.05, defaultValue: 0.45 },
+    ],
+  },
+  'noise-gate': {
+    id: 'noise-gate',
+    label: 'Noise Gate',
+    category: 'dynamics',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'thresholdDb', label: 'Threshold', type: 'number', min: -80, max: -6, step: 1, unit: 'dB', defaultValue: -42 },
+      { key: 'reductionDb', label: 'Reduction', type: 'number', min: -60, max: 0, step: 1, unit: 'dB', defaultValue: -20 },
+      { key: 'holdMs', label: 'Hold', type: 'number', min: 0, max: 500, step: 5, unit: 'ms', defaultValue: 40 },
+    ],
+  },
+  'mid-side': {
+    id: 'mid-side',
+    label: 'Mid / Side Balance',
+    category: 'stereo',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'midDb', label: 'Mid Gain', type: 'number', min: -24, max: 12, step: 0.5, unit: 'dB', defaultValue: 0 },
+      { key: 'sideDb', label: 'Side Gain', type: 'number', min: -24, max: 12, step: 0.5, unit: 'dB', defaultValue: 0 },
+    ],
+  },
+  'spectral-gain': {
+    id: 'spectral-gain',
+    label: 'Spectral Band Gain',
+    category: 'spectral',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [
+      { key: 'lowHz', label: 'Low Freq', type: 'number', min: 20, max: 20000, step: 10, unit: 'Hz', defaultValue: 200 },
+      { key: 'highHz', label: 'High Freq', type: 'number', min: 20, max: 20000, step: 10, unit: 'Hz', defaultValue: 4000 },
+      { key: 'gainDb', label: 'Band Gain', type: 'number', min: -48, max: 18, step: 0.5, unit: 'dB', defaultValue: -12 },
+    ],
+  },
+  reverse: {
+    id: 'reverse',
+    label: 'Reverse Audio',
+    category: 'utility',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [],
+  },
+  silence: {
+    id: 'silence',
+    label: 'Silence Selection',
+    category: 'utility',
+    supportsSelection: true,
+    destructiveByDefault: false,
+    params: [],
+  },
+};
+
+export function listDspOperations(): DspOperationSpec[] {
+  return Object.values(DSP_OPERATION_REGISTRY);
+}
+
+export function getDspOperationSpec(opId: DspOperationId): DspOperationSpec {
+  return DSP_OPERATION_REGISTRY[opId];
+}
+
+/**
+ * Validates and clamps DSP parameters against an operation schema, injecting safe defaults.
+ */
+export function validateDspOperationParams(
+  opId: DspOperationId,
+  rawParams: Record<string, unknown> = {}
+): DspParamValidationResult {
+  const spec = DSP_OPERATION_REGISTRY[opId];
+  if (!spec) {
+    return { valid: false, sanitized: {}, errors: [`Unknown DSP operation: ${String(opId)}`] };
+  }
+
+  const sanitized: Record<string, number | string | boolean> = {};
+  const errors: string[] = [];
+
+  for (const param of spec.params) {
+    const rawVal = rawParams[param.key];
+    if (rawVal === undefined) {
+      sanitized[param.key] = param.defaultValue;
+      continue;
+    }
+
+    if (param.type === 'number') {
+      if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
+        errors.push(`Parameter "${param.key}" must be a finite number.`);
+        sanitized[param.key] = param.defaultValue;
+        continue;
+      }
+      let val = rawVal;
+      if (typeof param.min === 'number' && val < param.min) {
+        errors.push(`Parameter "${param.key}" (${val}) is below minimum ${param.min}.`);
+        val = param.min;
+      }
+      if (typeof param.max === 'number' && val > param.max) {
+        errors.push(`Parameter "${param.key}" (${val}) exceeds maximum ${param.max}.`);
+        val = param.max;
+      }
+      sanitized[param.key] = val;
+    } else if (param.type === 'enum') {
+      const strVal = String(rawVal);
+      if (param.enumValues && !param.enumValues.includes(strVal)) {
+        errors.push(`Parameter "${param.key}" received invalid value "${strVal}".`);
+        sanitized[param.key] = param.defaultValue;
+      } else {
+        sanitized[param.key] = strVal;
+      }
+    } else if (param.type === 'boolean') {
+      sanitized[param.key] = Boolean(rawVal);
+    }
+  }
+
+  return { valid: errors.length === 0, sanitized, errors };
 }
