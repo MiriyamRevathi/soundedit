@@ -1,11 +1,13 @@
 import type {
   AudioClip,
   AudioTrack,
+  BarBeatPosition,
   ClipCrossfadeSpec,
   ClipEditMetadata,
   CrossfadeCurve,
   GridDivision,
   ProjectData,
+  TimecodeParts,
 } from '../types/daw';
 
 export const MIN_CLIP_DURATION_SEC = 0.1;
@@ -325,4 +327,68 @@ export function snapSecondsToMusicalGrid(
   const step = getGridStepSeconds(bpm, timeSignature, division);
   if (step <= 0) return safeSec;
   return Math.max(0, Math.round(safeSec / step) * step);
+}
+
+export function secondsToBarBeat(
+  sec: number,
+  bpm: number,
+  timeSignature: readonly [number, number] = [4, 4]
+): BarBeatPosition {
+  const safeSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const safeBpm = normalizeBpm(bpm);
+  const numerator = Number.isFinite(timeSignature[0]) && timeSignature[0] > 0 ? Math.floor(timeSignature[0]) : 4;
+  const denominator = Number.isFinite(timeSignature[1]) && timeSignature[1] > 0 ? timeSignature[1] : 4;
+  const beatSec = (60 / safeBpm) * (4 / denominator);
+  const totalBeats = safeSec / beatSec;
+  const totalSixteenths = Math.floor(totalBeats * 4 + 1e-9);
+  const sixteenthsPerBar = numerator * 4;
+
+  const bar = Math.floor(totalSixteenths / sixteenthsPerBar) + 1;
+  const withinBarSixteenths = totalSixteenths % sixteenthsPerBar;
+  const beat = Math.floor(withinBarSixteenths / 4) + 1;
+  const sixteenth = (withinBarSixteenths % 4) + 1;
+
+  return {
+    bar,
+    beat,
+    sixteenth,
+    totalBeats: roundMs(totalBeats),
+  };
+}
+
+export function barBeatToSeconds(
+  pos: Pick<BarBeatPosition, 'bar' | 'beat' | 'sixteenth'>,
+  bpm: number,
+  timeSignature: readonly [number, number] = [4, 4]
+): number {
+  const safeBpm = normalizeBpm(bpm);
+  const numerator = Number.isFinite(timeSignature[0]) && timeSignature[0] > 0 ? Math.floor(timeSignature[0]) : 4;
+  const denominator = Number.isFinite(timeSignature[1]) && timeSignature[1] > 0 ? timeSignature[1] : 4;
+  const beatSec = (60 / safeBpm) * (4 / denominator);
+
+  const barIdx = Math.max(0, Math.floor((pos.bar || 1) - 1));
+  const beatIdx = Math.max(0, Math.floor((pos.beat || 1) - 1));
+  const sixIdx = Math.max(0, Math.floor((pos.sixteenth || 1) - 1));
+  const beats = barIdx * numerator + beatIdx + sixIdx / 4;
+  return roundMs(beats * beatSec);
+}
+
+export function formatBarBeatPosition(
+  sec: number,
+  bpm: number,
+  timeSignature: readonly [number, number] = [4, 4]
+): string {
+  const p = secondsToBarBeat(sec, bpm, timeSignature);
+  return `${String(p.bar).padStart(3, '0')}:${p.beat}:${p.sixteenth}`;
+}
+
+export function formatTimecodeMs(sec: number): TimecodeParts {
+  const safeMs = Math.max(0, Math.round((Number.isFinite(sec) ? sec : 0) * 1000));
+  const minutes = Math.floor(safeMs / 60000);
+  const seconds = Math.floor((safeMs % 60000) / 1000);
+  const millis = safeMs % 1000;
+  const formatted = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(
+    millis
+  ).padStart(3, '0')}`;
+  return { minutes, seconds, millis, formatted };
 }

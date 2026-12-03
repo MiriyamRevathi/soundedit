@@ -85,6 +85,20 @@ export interface ClipCrossfadeSpec {
 
 export type GridDivision = '1/1' | '1/2' | '1/4' | '1/8' | '1/16' | '1/32' | 'triplet-8';
 
+export interface BarBeatPosition {
+  bar: number;
+  beat: number;
+  sixteenth: number;
+  totalBeats: number;
+}
+
+export interface TimecodeParts {
+  minutes: number;
+  seconds: number;
+  millis: number;
+  formatted: string;
+}
+
 export interface AudioClip {
   id: string;
   name: string;

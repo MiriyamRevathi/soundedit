@@ -9,6 +9,7 @@ import {
 import {
   applyClipNonDestructiveEdit,
   applyCrossfadeBetweenClips,
+  barBeatToSeconds,
   computeClipMovePatch,
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
@@ -16,9 +17,12 @@ import {
   deleteClipFromTracks,
   detectAdjacentClipOverlap,
   duplicateClipInTracks,
+  formatBarBeatPosition,
+  formatTimecodeMs,
   getGridStepSeconds,
   MIN_CLIP_DURATION_SEC,
   resetClipNonDestructiveEdits,
+  secondsToBarBeat,
   snapSecondsToMusicalGrid,
   splitClipInTracks,
   updateClipInTracks,
@@ -166,5 +170,22 @@ describe('Tempo-aware musical grid snapping (PR 025)', () => {
     assert.equal(snapSecondsToMusicalGrid(0.38, 120, [4, 4], '1/8', true), 0.5);
     assert.equal(snapSecondsToMusicalGrid(0.38, 120, [4, 4], '1/8', false), 0.38);
     assert.equal(snapSecondsToMusicalGrid(-1, 120, [4, 4], '1/4', true), 0);
+  });
+});
+
+describe('Timecode and bar-beat conversion utilities (PR 026)', () => {
+  it('converts between seconds and bar:beat:sixteenth and formats timecodes cleanly', () => {
+    assert.equal(formatBarBeatPosition(0, 120, [4, 4]), '001:1:1');
+    assert.equal(formatBarBeatPosition(2.0, 120, [4, 4]), '002:1:1');
+    assert.equal(formatBarBeatPosition(1.5, 120, [3, 4]), '002:1:1');
+
+    const pos = secondsToBarBeat(2.625, 120, [4, 4]);
+    assert.equal(pos.bar, 2);
+    assert.equal(pos.beat, 2);
+    assert.equal(pos.sixteenth, 2);
+    assert.equal(barBeatToSeconds(pos, 120, [4, 4]), 2.625);
+
+    assert.equal(formatTimecodeMs(62.345).formatted, '01:02.345');
+    assert.equal(formatTimecodeMs(-5).formatted, '00:00.000');
   });
 });
