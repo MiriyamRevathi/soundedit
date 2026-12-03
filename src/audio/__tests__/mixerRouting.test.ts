@@ -5,6 +5,8 @@ import {
   assignTrackOutputBus,
   buildDefaultMasterBus,
   computeBiquadMagnitudeDb,
+  computeCompressorGainReductionDb,
+  computeCompressorTimeCoefficients,
   computeSendContribution,
   createDefaultEffectChain,
   createMixerBus,
@@ -13,6 +15,7 @@ import {
   reorderEffectChain,
   resolveTrackEffectiveRoute,
   upsertTrackSend,
+  validateCompressorSettings,
   validateEqBandParams,
 } from '../mixerRouting.ts';
 
@@ -112,5 +115,28 @@ describe('Phase 6 mixerRouting — PR 054 parametric EQ band controls and Q vali
     };
     assert.ok(Math.abs(computeBiquadMagnitudeDb(bell, 1000, 44100) - 6) < 0.05);
     assert.ok(Math.abs(computeBiquadMagnitudeDb(bell, 100, 44100)) < 0.2);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 055 compressor attack release and knee controls', () => {
+  it('evaluates hard-knee and soft-knee compression curves and attack/release ballistics', () => {
+    const hard = validateCompressorSettings({
+      enabled: true,
+      threshold: -20,
+      ratio: 4,
+      attack: 0.005,
+      release: 0.1,
+      knee: 0,
+    });
+    assert.equal(computeCompressorGainReductionDb(-24, hard), 0);
+    assert.equal(computeCompressorGainReductionDb(-8, hard), -9);
+
+    const soft = validateCompressorSettings({ ...hard, knee: 8 });
+    const atThreshGr = computeCompressorGainReductionDb(-20, soft);
+    assert.ok(atThreshGr < 0 && atThreshGr > -3);
+
+    const coeff = computeCompressorTimeCoefficients(0.005, 0.2, 48000);
+    assert.ok(coeff.attackCoeff < coeff.releaseCoeff);
+    assert.ok(coeff.attackCoeff > 0 && coeff.releaseCoeff < 1);
   });
 });

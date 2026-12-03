@@ -974,3 +974,18 @@ export interface EqBandValidationResult {
   warnings: string[];
 }
 
+export interface CompressorSettingsValidated {
+  enabled: boolean;
+  threshold: number;
+  ratio: number;
+  attack: number;
+  release: number;
+  knee: number;
+  makeupGainDb: number;
+}
+
+export interface CompressorBallisticsCoefficients {
+  attackCoeff: number;
+  releaseCoeff: number;
+}
+
