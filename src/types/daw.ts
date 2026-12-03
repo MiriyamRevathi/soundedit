@@ -1058,3 +1058,25 @@ export interface RoutingGraphValidationResult {
   errors: string[];
 }
 
+// Phase 7: Instruments & MIDI Domain Types
+export interface MidiControlEvent {
+  id: string;
+  ccNumber: number; // 0-127 (1 = Mod Wheel, 64 = Sustain, 7 = Channel Volume)
+  value: number; // 0-127
+  beat: number;
+  channel: number; // 0-15
+}
+
+export interface MidiPitchBendEvent {
+  id: string;
+  value: number; // -8192 to +8191
+  beat: number;
+  channel: number;
+}
+
+export interface MidiNoteValidationResult {
+  valid: boolean;
+  sanitized: MidiNote;
+  warnings: string[];
+}
+
