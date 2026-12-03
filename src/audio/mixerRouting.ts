@@ -1,4 +1,6 @@
 import type {
+  CompressorBallisticsCoefficients,
+  CompressorSettingsValidated,
   EffectBypassKeyframe,
   EffectChainSlot,
   EffectSlotId,
@@ -303,4 +305,71 @@ export function computeBiquadMagnitudeDb(
 
   const mag = Math.hypot(numRe, numIm) / Math.max(1e-12, Math.hypot(denRe, denIm));
   return Math.round(20 * Math.log10(Math.max(1e-6, mag)) * 100) / 100;
+}
+
+/**
+ * Validates and clamps compressor threshold, ratio, attack, release, and soft-knee width.
+ */
+export function validateCompressorSettings(
+  input: Partial<CompressorSettingsValidated>
+): CompressorSettingsValidated {
+  const clamp = (val: unknown, min: number, max: number, fallback: number) =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
+
+  return {
+    enabled: Boolean(input.enabled ?? true),
+    threshold: clamp(input.threshold, -60, 0, -18),
+    ratio: clamp(input.ratio, 1, 20, 4),
+    attack: clamp(input.attack, 0.0005, 0.5, 0.01),
+    release: clamp(input.release, 0.01, 2.5, 0.15),
+    knee: clamp(input.knee, 0, 24, 6),
+    makeupGainDb: clamp(input.makeupGainDb, -12, 24, 0),
+  };
+}
+
+/**
+ * Computes compressor gain reduction in dB (<= 0) using soft-knee quadratic smoothing.
+ */
+export function computeCompressorGainReductionDb(
+  inputDb: number,
+  settings: CompressorSettingsValidated
+): number {
+  if (!settings.enabled || !Number.isFinite(inputDb)) return 0;
+  const { threshold, ratio, knee } = validateCompressorSettings(settings);
+  const slope = 1 - 1 / ratio;
+  const halfKnee = knee / 2;
+  const overshoot = inputDb - threshold;
+
+  let outputDb = inputDb;
+  if (knee <= 0.001) {
+    if (overshoot > 0) {
+      outputDb = threshold + overshoot / ratio;
+    }
+  } else if (2 * overshoot < -knee) {
+    outputDb = inputDb;
+  } else if (2 * Math.abs(overshoot) <= knee) {
+    const delta = overshoot + halfKnee;
+    outputDb = inputDb - (slope * delta * delta) / (2 * knee);
+  } else {
+    outputDb = threshold + overshoot / ratio;
+  }
+
+  return Math.round(Math.min(0, outputDb - inputDb) * 1000) / 1000;
+}
+
+/**
+ * Computes exponential attack/release filter coefficients at a given sampleRate.
+ */
+export function computeCompressorTimeCoefficients(
+  attackSec: number,
+  releaseSec: number,
+  sampleRate: number
+): CompressorBallisticsCoefficients {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const safeAttack = Math.max(0.0005, attackSec);
+  const safeRelease = Math.max(0.01, releaseSec);
+  return {
+    attackCoeff: Math.exp(-1 / (safeAttack * safeRate)),
+    releaseCoeff: Math.exp(-1 / (safeRelease * safeRate)),
+  };
 }
