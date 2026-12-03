@@ -12,6 +12,9 @@ import type {
   DspPreviewResult,
   DspSelectionWindow,
   FadeCurveType,
+  NormalizationMode,
+  NormalizationOptions,
+  NormalizationReport,
   PcmAudioData,
 } from '../types/daw';
 
@@ -553,22 +556,10 @@ export function previewDspOperation(
       ch.subarray(startFrame, endFrame).reverse();
     }
   } else if (opId === 'normalize') {
-    let maxPeak = 0;
-    for (const ch of out.channels) {
-      for (let i = startFrame; i < endFrame; i++) {
-        const a = Math.abs(ch[i]);
-        if (a > maxPeak) maxPeak = a;
-      }
-    }
-    if (maxPeak > 1e-6) {
-      const targetLin = Math.pow(10, Number(sanitized.targetDb ?? -0.3) / 20);
-      const scale = targetLin / maxPeak;
-      for (const ch of out.channels) {
-        for (let i = startFrame; i < endFrame; i++) {
-          ch[i] = Math.max(-1, Math.min(1, ch[i] * scale));
-        }
-      }
-    }
+    const mode = (sanitized.mode as NormalizationMode) ?? 'peak';
+    const targetDb = Number(sanitized.targetDb ?? -0.3);
+    const normReport = normalizePcm(out, { mode, targetDb }, selection);
+    out.channels = normReport.pcm.channels;
   } else if (opId === 'fade-in' || opId === 'fade-out') {
     const curve = (sanitized.curve as FadeCurveType) ?? 'equal-power';
     const faded = applyFadePcm(out, opId === 'fade-in' ? 'in' : 'out', curve, selection);
@@ -763,5 +754,130 @@ export function deClickRegionPcm(
     pcm: out,
     repairedSamples,
     maxTransientDelta: Math.round(maxTransientDelta * 10000) / 10000,
+  };
+}
+
+/**
+ * Measures RMS level in dBFS over a selection window of PCM channels.
+ */
+export function measureRmsDbfsPcm(
+  source: PcmAudioData,
+  selection: DspSelectionWindow | null = null
+): number {
+  const totalFrames = source.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, source.sampleRate, selection);
+  let sumSq = 0;
+  let count = 0;
+  for (const ch of source.channels) {
+    for (let i = startFrame; i < endFrame; i++) {
+      const v = ch[i];
+      if (!Number.isFinite(v)) continue;
+      sumSq += v * v;
+      count++;
+    }
+  }
+  if (count === 0) return -60;
+  const rms = Math.sqrt(sumSq / count);
+  return rms > 1e-6 ? Math.max(-60, Math.round(20 * Math.log10(rms) * 100) / 100) : -60;
+}
+
+/**
+ * Approximates ITU-R BS.1770 integrated loudness (LUFS) in PCM using a -0.691 dB offset
+ * over K-weighted / multi-channel energy sum.
+ */
+export function measureIntegratedLoudnessApproxLufs(
+  source: PcmAudioData,
+  selection: DspSelectionWindow | null = null
+): number {
+  const totalFrames = source.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, source.sampleRate, selection);
+  const span = Math.max(0, endFrame - startFrame);
+  if (span === 0 || source.channels.length === 0) return -70;
+
+  let totalMeanSquare = 0;
+  for (const ch of source.channels) {
+    let chSumSq = 0;
+    for (let i = startFrame; i < endFrame; i++) {
+      const v = ch[i];
+      if (!Number.isFinite(v)) continue;
+      chSumSq += v * v;
+    }
+    totalMeanSquare += chSumSq / span;
+  }
+  if (totalMeanSquare <= 1e-12) return -70;
+  return Math.round((-0.691 + 10 * Math.log10(totalMeanSquare)) * 100) / 100;
+}
+
+/**
+ * Normalizes a selection in PCM space by Peak, RMS, or Integrated LUFS target
+ * with peak-ceiling safety limiting.
+ */
+export function normalizePcm(
+  source: PcmAudioData,
+  options: NormalizationOptions,
+  selection: DspSelectionWindow | null = null
+): NormalizationReport {
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+
+  let maxPeak = 0;
+  for (const ch of out.channels) {
+    for (let i = startFrame; i < endFrame; i++) {
+      const a = Math.abs(ch[i]);
+      if (Number.isFinite(a) && a > maxPeak) maxPeak = a;
+    }
+  }
+
+  if (maxPeak < 1e-6) {
+    return {
+      pcm: out,
+      mode: options.mode,
+      appliedGainDb: 0,
+      peakLimited: false,
+      measuredBeforeDb: -60,
+      measuredAfterDb: -60,
+    };
+  }
+
+  const measureCurrent = () => {
+    if (options.mode === 'peak') return 20 * Math.log10(maxPeak);
+    if (options.mode === 'rms') return measureRmsDbfsPcm(out, selection);
+    return measureIntegratedLoudnessApproxLufs(out, selection);
+  };
+
+  const beforeDb = measureCurrent();
+  let gainDb = options.targetDb - beforeDb;
+  const ceilingDb = options.maxPeakCeilingDb ?? -0.1;
+  const ceilingLinear = Math.pow(10, ceilingDb / 20);
+  const maxAllowedGainDb = 20 * Math.log10(ceilingLinear / maxPeak);
+  let peakLimited = false;
+
+  if (gainDb > maxAllowedGainDb) {
+    gainDb = maxAllowedGainDb;
+    peakLimited = true;
+  }
+
+  const scale = Math.pow(10, gainDb / 20);
+  for (const ch of out.channels) {
+    for (let i = startFrame; i < endFrame; i++) {
+      ch[i] = Math.max(-1, Math.min(1, ch[i] * scale));
+    }
+  }
+
+  const afterDb =
+    options.mode === 'peak'
+      ? Math.round((beforeDb + gainDb) * 100) / 100
+      : options.mode === 'rms'
+        ? measureRmsDbfsPcm(out, selection)
+        : measureIntegratedLoudnessApproxLufs(out, selection);
+
+  return {
+    pcm: out,
+    mode: options.mode,
+    appliedGainDb: Math.round(gainDb * 100) / 100,
+    peakLimited,
+    measuredBeforeDb: Math.round(beforeDb * 100) / 100,
+    measuredAfterDb: afterDb,
   };
 }
