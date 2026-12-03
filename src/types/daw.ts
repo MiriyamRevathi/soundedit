@@ -906,3 +906,22 @@ export interface SpectralSelectionValidation {
   errors: string[];
 }
 
+export interface DspHistoryEntry {
+  id: string;
+  label: string;
+  pcm: PcmAudioData;
+  bytes: number;
+  createdAt: string;
+}
+
+export interface DspHistoryStats {
+  entryCount: number;
+  activeIndex: number;
+  usedBytes: number;
+  maxBytes: number;
+  maxEntries: number;
+  evictedCount: number;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
