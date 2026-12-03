@@ -16,14 +16,17 @@ import {
   computeClipTrimLeftPatch,
   computeClipTrimRightPatch,
   computeCrossfadeGainPair,
+  createAutomationLane,
   createTrackGroup,
   deleteClipFromTracks,
   detectAdjacentClipOverlap,
   duplicateClipInTracks,
+  evaluateAutomationLaneAtTime,
   formatBarBeatPosition,
   formatTimecodeMs,
   getGridStepSeconds,
   MIN_CLIP_DURATION_SEC,
+  removeAutomationPoint,
   resetClipNonDestructiveEdits,
   rippleDeleteRange,
   rippleInsertGap,
@@ -33,6 +36,7 @@ import {
   splitClipInTracks,
   toggleGroupCollapsed,
   updateClipInTracks,
+  upsertAutomationPoint,
 } from '../timelineDomain';
 
 function makeClip(overrides: Partial<AudioClip> = {}): AudioClip {
@@ -240,5 +244,30 @@ describe('Ripple edit and range selection (PR 028)', () => {
     assert.equal(afterInsert[0].clips[0].startTime, 0);
     assert.equal(afterInsert[0].clips[1].startTime, 3);
     assert.equal(afterInsert[0].clips[2].startTime, 5);
+  });
+});
+
+describe('Timeline automation lanes (PR 029)', () => {
+  it('sorts points, interpolates linearly, clamps targets, and respects enabled flag', () => {
+    let lane = createAutomationLane('t1', 'volume');
+    assert.equal(evaluateAutomationLaneAtTime(lane, 1.0, 0.8), 0.8);
+
+    lane = upsertAutomationPoint(lane, 4.0, 1.0);
+    lane = upsertAutomationPoint(lane, 0.0, 0.0);
+    lane = upsertAutomationPoint(lane, 2.0, 0.5);
+    assert.equal(lane.points.length, 3);
+
+    assert.equal(evaluateAutomationLaneAtTime(lane, 1.0, 0.8), 0.25);
+    assert.equal(evaluateAutomationLaneAtTime(lane, 3.0, 0.8), 0.75);
+    assert.equal(evaluateAutomationLaneAtTime(lane, 10.0, 0.8), 1.0);
+
+    lane = upsertAutomationPoint(lane, 4.0, 3.0); // clamps volume to 1.5
+    assert.equal(evaluateAutomationLaneAtTime(lane, 4.0, 0.8), 1.5);
+
+    const disabled = { ...lane, enabled: false };
+    assert.equal(evaluateAutomationLaneAtTime(disabled, 1.0, 0.75), 0.75);
+
+    const removed = removeAutomationPoint(lane, 2.0);
+    assert.equal(removed.points.length, 2);
   });
 });
