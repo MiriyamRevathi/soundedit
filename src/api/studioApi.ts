@@ -10,7 +10,14 @@ import type {
   RelinkMediaEntry,
   ServerCapabilities,
 } from '../types/daw';
-import { migrateProjectData, stampProjectSchemaVersion, validateProjectPayload } from '../services/projectSchema';
+import {
+  MAX_LIBRARY_AUDIO_UPLOAD_BYTES,
+  MAX_PROJECT_AUDIO_UPLOAD_BYTES,
+  migrateProjectData,
+  stampProjectSchemaVersion,
+  validateAudioUpload,
+  validateProjectPayload,
+} from '../services/projectSchema';
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -183,6 +190,12 @@ export const studioApi = {
     fileName: string,
     data: ArrayBuffer | Blob
   ): Promise<{ fileName: string; sizeBytes: number; duration: number; sampleRate: number; channels: number }> {
+    const byteLength = data instanceof ArrayBuffer ? data.byteLength : data.size;
+    const header = data instanceof ArrayBuffer ? new Uint8Array(data, 0, Math.min(16, data.byteLength)) : undefined;
+    const check = validateAudioUpload(fileName, byteLength, header, { maxBytes: MAX_PROJECT_AUDIO_UPLOAD_BYTES });
+    if (!check.valid) {
+      throw new Error(check.error || 'Invalid audio upload');
+    }
     const res = await fetch(
       `/api/projects/${encodeURIComponent(projectId)}/audio?filename=${encodeURIComponent(fileName)}`,
       {
@@ -244,6 +257,12 @@ export const studioApi = {
   },
 
   async uploadLibraryAsset(fileName: string, data: ArrayBuffer | Blob): Promise<LibraryAsset> {
+    const byteLength = data instanceof ArrayBuffer ? data.byteLength : data.size;
+    const header = data instanceof ArrayBuffer ? new Uint8Array(data, 0, Math.min(16, data.byteLength)) : undefined;
+    const check = validateAudioUpload(fileName, byteLength, header, { maxBytes: MAX_LIBRARY_AUDIO_UPLOAD_BYTES });
+    if (!check.valid) {
+      throw new Error(check.error || 'Invalid library sample upload');
+    }
     const res = await fetch(`/api/library?filename=${encodeURIComponent(fileName)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },

@@ -7,7 +7,10 @@ import { createServer as createViteServer } from 'vite';
 import {
   applyClipMediaRelinks,
   findMissingProjectMedia,
+  MAX_LIBRARY_AUDIO_UPLOAD_BYTES,
+  MAX_PROJECT_AUDIO_UPLOAD_BYTES,
   stampProjectSchemaVersion,
+  validateAudioUpload,
 } from './src/services/projectSchema';
 import {
   atomicSaveProjectFiles,
@@ -1040,8 +1043,11 @@ async function startServer() {
 
         const targetPath = resolveSafePath(audioDir, finalName);
         const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
-        if (bodyBuf.length < 16) {
-          res.status(400).json({ error: 'Audio payload is empty' });
+        const uploadCheck = validateAudioUpload(finalName, bodyBuf.length, bodyBuf.subarray(0, 16), {
+          maxBytes: MAX_PROJECT_AUDIO_UPLOAD_BYTES,
+        });
+        if (!uploadCheck.valid) {
+          res.status(400).json({ error: uploadCheck.error || 'Invalid audio upload' });
           return;
         }
         fs.writeFileSync(targetPath, bodyBuf);
@@ -1285,8 +1291,11 @@ async function startServer() {
       }
       const target = resolveSafePath(LIBRARY_ROOT, safeName);
       const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
-      if (bodyBuf.length < 16) {
-        res.status(400).json({ error: 'Empty sample upload' });
+      const uploadCheck = validateAudioUpload(safeName, bodyBuf.length, bodyBuf.subarray(0, 16), {
+        maxBytes: MAX_LIBRARY_AUDIO_UPLOAD_BYTES,
+      });
+      if (!uploadCheck.valid) {
+        res.status(400).json({ error: uploadCheck.error || 'Invalid sample upload' });
         return;
       }
       fs.writeFileSync(target, bodyBuf);

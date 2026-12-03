@@ -245,3 +245,99 @@ export function applyClipMediaRelinks(
     relinkedCount,
   };
 }
+
+export const MAX_PROJECT_AUDIO_UPLOAD_BYTES = 60 * 1024 * 1024;
+export const MAX_LIBRARY_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const ALLOWED_AUDIO_EXTENSIONS = ['.wav', '.mp3', '.ogg', '.webm', '.flac', '.m4a'] as const;
+
+export interface AudioUploadValidationResult {
+  valid: boolean;
+  ext: string;
+  error?: string;
+}
+
+function asciiAt(bytes: Uint8Array, offset: number, len: number): string {
+  if (bytes.length < offset + len) return '';
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += String.fromCharCode(bytes[offset + i]);
+  }
+  return out;
+}
+
+export function validateAudioUploadHeader(ext: string, headerBytes: Uint8Array): { valid: boolean; reason?: string } {
+  if (headerBytes.length < 12) {
+    return { valid: false, reason: 'Audio header is too short' };
+  }
+  switch (ext) {
+    case '.wav': {
+      const valid = asciiAt(headerBytes, 0, 4) === 'RIFF' && asciiAt(headerBytes, 8, 4) === 'WAVE';
+      return valid ? { valid: true } : { valid: false, reason: 'Invalid WAV RIFF/WAVE header' };
+    }
+    case '.flac': {
+      return asciiAt(headerBytes, 0, 4) === 'fLaC'
+        ? { valid: true }
+        : { valid: false, reason: 'Invalid FLAC header' };
+    }
+    case '.ogg': {
+      return asciiAt(headerBytes, 0, 4) === 'OggS'
+        ? { valid: true }
+        : { valid: false, reason: 'Invalid OGG header' };
+    }
+    case '.webm': {
+      const valid =
+        headerBytes[0] === 0x1a &&
+        headerBytes[1] === 0x45 &&
+        headerBytes[2] === 0xdf &&
+        headerBytes[3] === 0xa3;
+      return valid ? { valid: true } : { valid: false, reason: 'Invalid WebM EBML header' };
+    }
+    case '.mp3': {
+      const hasId3 = asciiAt(headerBytes, 0, 3) === 'ID3';
+      const hasFrameSync = headerBytes[0] === 0xff && (headerBytes[1] & 0xe0) === 0xe0;
+      return hasId3 || hasFrameSync ? { valid: true } : { valid: false, reason: 'Invalid MP3 header' };
+    }
+    case '.m4a': {
+      return asciiAt(headerBytes, 4, 4) === 'ftyp'
+        ? { valid: true }
+        : { valid: false, reason: 'Invalid M4A/MP4 header' };
+    }
+    default:
+      return { valid: false, reason: `Unsupported audio extension: ${ext}` };
+  }
+}
+
+export function validateAudioUpload(
+  fileName: string,
+  byteLength: number,
+  headerBytes?: Uint8Array,
+  options: { maxBytes?: number; minBytes?: number } = {}
+): AudioUploadValidationResult {
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : '.wav';
+  if (!(ALLOWED_AUDIO_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { valid: false, ext, error: `Unsupported audio extension: ${ext}` };
+  }
+
+  const minBytes = options.minBytes ?? 16;
+  const maxBytes = options.maxBytes ?? MAX_PROJECT_AUDIO_UPLOAD_BYTES;
+  if (!Number.isFinite(byteLength) || byteLength < minBytes) {
+    return { valid: false, ext, error: 'Audio payload is empty or too small' };
+  }
+  if (byteLength > maxBytes) {
+    return {
+      valid: false,
+      ext,
+      error: `Audio payload (${byteLength} bytes) exceeds limit (${maxBytes} bytes)`,
+    };
+  }
+
+  if (headerBytes) {
+    const headerCheck = validateAudioUploadHeader(ext, headerBytes);
+    if (!headerCheck.valid) {
+      return { valid: false, ext, error: headerCheck.reason };
+    }
+  }
+
+  return { valid: true, ext };
+}
