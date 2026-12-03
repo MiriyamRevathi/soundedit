@@ -9,6 +9,7 @@ import type {
   DspParamValidationResult,
   DspPreviewResult,
   DspSelectionWindow,
+  FadeCurveType,
   PcmAudioData,
 } from '../types/daw';
 
@@ -566,6 +567,10 @@ export function previewDspOperation(
         }
       }
     }
+  } else if (opId === 'fade-in' || opId === 'fade-out') {
+    const curve = (sanitized.curve as FadeCurveType) ?? 'equal-power';
+    const faded = applyFadePcm(out, opId === 'fade-in' ? 'in' : 'out', curve, selection);
+    out.channels = faded.channels;
   }
 
   return {
@@ -585,4 +590,56 @@ export function previewDspOperation(
  */
 export function commitPreviewToPcm(preview: DspPreviewResult): PcmAudioData {
   return clonePcmAudioData(preview.previewPcm);
+}
+
+/**
+ * Evaluates a normalized fade multiplier in [0, 1] for progress t in [0, 1].
+ */
+export function evaluateFadeCurve(
+  progress: number,
+  curve: FadeCurveType,
+  direction: 'in' | 'out'
+): number {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const u = direction === 'in' ? clamped : 1 - clamped;
+
+  switch (curve) {
+    case 'linear':
+      return u;
+    case 'equal-power':
+      return Math.sin(u * Math.PI * 0.5);
+    case 'exponential':
+      return u * u * u;
+    case 'logarithmic':
+      return Math.pow(u, 0.35);
+    case 's-curve':
+      return 0.5 - 0.5 * Math.cos(Math.PI * u);
+    default:
+      return u;
+  }
+}
+
+/**
+ * Applies a selection-aware fade-in or fade-out envelope across all channels in PCM space.
+ */
+export function applyFadePcm(
+  source: PcmAudioData,
+  direction: 'in' | 'out',
+  curve: FadeCurveType = 'equal-power',
+  selection: DspSelectionWindow | null = null
+): PcmAudioData {
+  const out = clonePcmAudioData(source);
+  const totalFrames = out.channels[0]?.length ?? 0;
+  const { startFrame, endFrame } = resolvePcmSelectionFrames(totalFrames, out.sampleRate, selection);
+  const span = endFrame - startFrame;
+  if (span <= 0) return out;
+
+  for (const ch of out.channels) {
+    for (let i = startFrame; i < endFrame; i++) {
+      const progress = span === 1 ? 1 : (i - startFrame) / (span - 1);
+      const gain = evaluateFadeCurve(progress, curve, direction);
+      ch[i] *= gain;
+    }
+  }
+  return out;
 }
