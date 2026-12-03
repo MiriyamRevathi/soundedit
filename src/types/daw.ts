@@ -954,3 +954,17 @@ export interface SendRouteConfig {
   muted: boolean;
 }
 
+export type EffectSlotId = 'eq' | 'compressor' | 'reverb' | 'delay' | 'distortion' | 'chorus';
+
+export interface EffectChainSlot {
+  slotId: EffectSlotId;
+  bypassed: boolean;
+  wetMix: number;
+}
+
+export interface EffectBypassKeyframe {
+  slotId: EffectSlotId;
+  timeSec: number;
+  bypassed: boolean;
+}
+

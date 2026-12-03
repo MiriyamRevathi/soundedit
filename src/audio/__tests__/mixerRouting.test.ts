@@ -5,8 +5,11 @@ import {
   assignTrackOutputBus,
   buildDefaultMasterBus,
   computeSendContribution,
+  createDefaultEffectChain,
   createMixerBus,
+  evaluateEffectBypassAtTime,
   removeTrackSend,
+  reorderEffectChain,
   resolveTrackEffectiveRoute,
   upsertTrackSend,
 } from '../mixerRouting.ts';
@@ -59,5 +62,24 @@ describe('Phase 6 mixerRouting — PR 052 send and return effects buses', () => 
 
     sends = removeTrackSend(sends, 'snd-1');
     assert.equal(sends.length, 0);
+  });
+});
+
+describe('Phase 6 mixerRouting — PR 053 effect chain reorder and bypass automation', () => {
+  it('reorders insert effect slots deterministically and evaluates bypass keyframes', () => {
+    const chain = createDefaultEffectChain();
+    const reordered = reorderEffectChain(chain, 0, 2);
+    assert.deepEqual(
+      reordered.map((s) => s.slotId).slice(0, 3),
+      ['compressor', 'distortion', 'eq']
+    );
+
+    const keyframes = [
+      { slotId: 'reverb' as const, timeSec: 2, bypassed: true },
+      { slotId: 'reverb' as const, timeSec: 6, bypassed: false },
+    ];
+    assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 1, false), false);
+    assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 4, false), true);
+    assert.equal(evaluateEffectBypassAtTime(keyframes, 'reverb', 8, false), false);
   });
 });
