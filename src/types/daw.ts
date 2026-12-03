@@ -676,3 +676,10 @@ export interface RecordingDeviceStatus {
   recoveryHint: string | null;
 }
 
+export interface AudioInputDeviceInfo {
+  deviceId: string;
+  label: string;
+  groupId: string;
+  isDefault: boolean;
+}
+

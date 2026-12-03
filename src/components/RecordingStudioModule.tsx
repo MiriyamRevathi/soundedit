@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, Square, Pause, Play, Save, PlusCircle, Trash2, AlertCircle } from 'lucide-react';
-import type { MicPermissionState, ProjectData } from '../types/daw';
+import type { AudioInputDeviceInfo, MicPermissionState, ProjectData } from '../types/daw';
 import { audioEngine } from '../audio/audioEngine';
 import { encodeAudioBufferToWav } from '../audio/wavEncoder';
-import { classifyMediaDeviceError, queryMicPermissionState } from '../audio/recordingEngine';
+import {
+  buildAudioCaptureConstraints,
+  classifyMediaDeviceError,
+  enumerateAudioInputDevices,
+  queryMicPermissionState,
+  resolveSelectedInputDeviceId,
+} from '../audio/recordingEngine';
 
 interface RecordingStudioModuleProps {
   project: ProjectData;
@@ -51,6 +57,8 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
   );
   const [micReady, setMicReady] = useState(false);
   const [micPermission, setMicPermission] = useState<MicPermissionState>('prompt');
+  const [audioInputs, setAudioInputs] = useState<AudioInputDeviceInfo[]>([]);
+  const [selectedInputDeviceId, setSelectedInputDeviceId] = useState<string>('');
   const [micError, setMicError] = useState<string | null>(null);
   const [micHint, setMicHint] = useState<string | null>(null);
   const [recordState, setRecordState] = useState<'idle' | 'recording' | 'paused'>('idle');
@@ -91,12 +99,17 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
     void queryMicPermissionState().then((state) => {
       if (active) setMicPermission(state);
     });
+    void enumerateAudioInputDevices().then((devices) => {
+      if (!active) return;
+      setAudioInputs(devices);
+      setSelectedInputDeviceId((prev) => resolveSelectedInputDeviceId(devices, prev));
+    });
     return () => {
       active = false;
     };
   }, []);
 
-  const enableMicrophone = async (): Promise<MediaStream | null> => {
+  const enableMicrophone = async (overrideDeviceId?: string): Promise<MediaStream | null> => {
     setMicError(null);
     setMicHint(null);
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -105,15 +118,15 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
       return null;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      const targetDeviceId = overrideDeviceId ?? selectedInputDeviceId;
+      const stream = await navigator.mediaDevices.getUserMedia(
+        buildAudioCaptureConstraints(targetDeviceId)
+      );
       streamRef.current = stream;
       setMicPermission('granted');
+      const devices = await enumerateAudioInputDevices();
+      setAudioInputs(devices);
+      setSelectedInputDeviceId((prev) => resolveSelectedInputDeviceId(devices, targetDeviceId || prev));
       const [audioTrack] = stream.getAudioTracks();
       if (audioTrack) {
         audioTrack.onended = () => {
@@ -401,6 +414,32 @@ export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              <label className="text-xs text-[#A8A2B8] flex items-center gap-2">
+                <span>Input Device</span>
+                <select
+                  value={selectedInputDeviceId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedInputDeviceId(nextId);
+                    if (micReady && recordState === 'idle') {
+                      void enableMicrophone(nextId);
+                    }
+                  }}
+                  disabled={recordState !== 'idle'}
+                  className="bg-[#09090B] border border-[#2A2735] rounded-md px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#8B5CF6] max-w-[180px]"
+                >
+                  {audioInputs.length === 0 ? (
+                    <option value="">Default Input</option>
+                  ) : (
+                    audioInputs.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+
               <label className="text-xs text-[#A8A2B8] flex items-center gap-2">
                 <span>Capture Format</span>
                 <select
