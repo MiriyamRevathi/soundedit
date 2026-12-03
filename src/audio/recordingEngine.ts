@@ -1,4 +1,4 @@
-import type { MicPermissionState, RecordingDeviceStatus } from '../types/daw';
+import type { AudioInputDeviceInfo, MicPermissionState, RecordingDeviceStatus } from '../types/daw';
 
 export interface ClassifiedMediaDeviceError {
   permission: MicPermissionState;
@@ -129,4 +129,83 @@ export function createRecordingDeviceStatus(
     recoveryHint: null,
     ...overrides,
   };
+}
+
+export interface MediaDevicesLike {
+  enumerateDevices?: () => Promise<Array<{ deviceId: string; kind: string; label?: string; groupId?: string }>>;
+}
+
+export interface AudioCaptureConstraintOptions {
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoGainControl?: boolean;
+  sampleRate?: number;
+  channelCount?: number;
+}
+
+/**
+ * Enumerates available audioinput devices with friendly fallback labels when permissions
+ * are not yet granted.
+ */
+export async function enumerateAudioInputDevices(
+  mediaDevices?: MediaDevicesLike | null
+): Promise<AudioInputDeviceInfo[]> {
+  const target =
+    mediaDevices === undefined && typeof navigator !== 'undefined'
+      ? (navigator.mediaDevices as MediaDevicesLike | undefined)
+      : mediaDevices;
+  if (!target?.enumerateDevices) return [];
+
+  try {
+    const all = await target.enumerateDevices();
+    const audioInputs = all.filter((d) => d.kind === 'audioinput');
+    return audioInputs.map((d, index) => ({
+      deviceId: d.deviceId || `audioinput-${index + 1}`,
+      label: d.label?.trim() || `Microphone Input ${index + 1}`,
+      groupId: d.groupId ?? '',
+      isDefault: d.deviceId === 'default' || index === 0,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves the active input deviceId from enumerated devices, falling back to
+ * default or first available device when preferredId is missing or unplugged.
+ */
+export function resolveSelectedInputDeviceId(
+  devices: AudioInputDeviceInfo[],
+  preferredId: string | null | undefined
+): string {
+  if (devices.length === 0) return '';
+  if (preferredId && devices.some((d) => d.deviceId === preferredId)) {
+    return preferredId;
+  }
+  const def = devices.find((d) => d.isDefault);
+  return def?.deviceId ?? devices[0].deviceId;
+}
+
+/**
+ * Builds Web Audio / MediaDevices getUserMedia constraints for studio recording.
+ */
+export function buildAudioCaptureConstraints(
+  deviceId?: string | null,
+  options: AudioCaptureConstraintOptions = {}
+): MediaStreamConstraints {
+  const audio: MediaTrackConstraints = {
+    echoCancellation: options.echoCancellation ?? false,
+    noiseSuppression: options.noiseSuppression ?? false,
+    autoGainControl: options.autoGainControl ?? false,
+  };
+  if (deviceId && deviceId !== 'default') {
+    audio.deviceId = { exact: deviceId };
+  }
+  if (typeof options.sampleRate === 'number' && Number.isFinite(options.sampleRate)) {
+    audio.sampleRate = options.sampleRate;
+  }
+  if (typeof options.channelCount === 'number' && Number.isFinite(options.channelCount)) {
+    audio.channelCount = options.channelCount;
+  }
+  return { audio };
 }
