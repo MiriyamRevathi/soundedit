@@ -2,21 +2,26 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   InputMonitorController,
+  assembleCompChannels,
   buildAudioCaptureConstraints,
   calculateRecordingPreRollOffset,
   classifyMediaDeviceError,
   computeCountInSchedule,
   computeMonitorGainLinear,
   createRecordingDeviceStatus,
+  createTakeLane,
   enumerateAudioInputDevices,
   estimateRoundTripLatencyMs,
   evaluatePunchGate,
   negotiateRecordingFormat,
   queryMicPermissionState,
   resolveSelectedInputDeviceId,
+  selectCompRegion,
   trimChannelDataToPunchWindow,
+  validateCompSegments,
   validatePunchRange,
 } from '../recordingEngine.ts';
+import { encodeFloatChannelsToWavBuffer } from '../wavEncoder.ts';
 
 describe('Phase 4 recordingEngine — PR 031 mic permission and device state', () => {
   it('classifies NotAllowedError into denied state with recovery hint', () => {
@@ -258,5 +263,38 @@ describe('Phase 4 recordingEngine — PR 036 count-in and metronome recording', 
     assert.equal(schedule.events[1].frequencyHz, 880);
     assert.equal(schedule.events[4].bar, 2);
     assert.equal(schedule.events[4].timeSec, 2);
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 037 take comping and alternate takes', () => {
+  it('splits overlapping regions cleanly when selecting comp segments', () => {
+    let comp = selectCompRegion([], 'take-1', 0, 4);
+    comp = selectCompRegion(comp, 'take-2', 1.5, 2.5);
+
+    assert.equal(comp.length, 3);
+    assert.equal(comp[0].takeId, 'take-1');
+    assert.equal(comp[0].endSec, 1.5);
+    assert.equal(comp[1].takeId, 'take-2');
+    assert.equal(comp[2].takeId, 'take-1');
+    assert.equal(comp[2].startSec, 2.5);
+  });
+
+  it('validates and assembles multi-take comp channels and encodes WAV', () => {
+    const sr = 10;
+    const take1 = createTakeLane('t1', 1, [new Float32Array(10).fill(0.25)], sr, 'Verse Take 1');
+    const take2 = createTakeLane('t2', 2, [new Float32Array(10).fill(0.75)], sr, 'Verse Take 2');
+    const comp = selectCompRegion(selectCompRegion([], 't1', 0, 1.0), 't2', 0.4, 0.7);
+
+    const validation = validateCompSegments([take1, take2], comp);
+    assert.equal(validation.valid, true);
+
+    const rendered = assembleCompChannels([take1, take2], comp, sr, 0);
+    assert.equal(rendered[0].length, 10);
+    assert.ok(Math.abs(rendered[0][1] - 0.25) < 1e-5);
+    assert.ok(Math.abs(rendered[0][5] - 0.75) < 1e-5);
+    assert.ok(Math.abs(rendered[0][8] - 0.25) < 1e-5);
+
+    const wav = encodeFloatChannelsToWavBuffer(rendered, 44100, 16);
+    assert.ok(wav.byteLength > 44);
   });
 });

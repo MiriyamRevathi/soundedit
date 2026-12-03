@@ -1,5 +1,6 @@
 import type {
   AudioInputDeviceInfo,
+  CompRegionSegment,
   CountInBeatEvent,
   CountInConfig,
   InputMonitorConfig,
@@ -10,6 +11,7 @@ import type {
   RecordingDeviceStatus,
   RecordingFormatCandidate,
   RecordingFormatNegotiation,
+  TakeLaneEntry,
 } from '../types/daw';
 
 export interface ClassifiedMediaDeviceError {
@@ -559,4 +561,142 @@ export function computeCountInSchedule(
   }
   const totalDurationSec = calculateRecordingPreRollOffset(safeBpm, timeSignature, config.bars);
   return { totalDurationSec, events };
+}
+
+/**
+ * Wraps recorded multi-channel PCM takes into an indexed TakeLaneEntry.
+ */
+export function createTakeLane(
+  id: string,
+  takeNumber: number,
+  channels: Float32Array[],
+  sampleRate: number,
+  name?: string
+): TakeLaneEntry {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const maxFrames = channels.reduce((max, ch) => Math.max(max, ch.length), 0);
+  return {
+    id,
+    takeNumber: Math.max(1, Math.floor(takeNumber)),
+    name: name?.trim() || `Take ${takeNumber}`,
+    sampleRate: safeRate,
+    durationSec: maxFrames / safeRate,
+    channels,
+    rating: 0,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Inserts or replaces an active comp segment over [startSec, endSec), splitting
+ * overlapping existing comp regions deterministically.
+ */
+export function selectCompRegion(
+  segments: CompRegionSegment[],
+  takeId: string,
+  startSec: number,
+  endSec: number
+): CompRegionSegment[] {
+  const start = Math.max(0, startSec);
+  const end = Math.max(start, endSec);
+  if (end - start <= 1e-6) return [...segments];
+
+  const next: CompRegionSegment[] = [];
+  for (const seg of segments) {
+    if (seg.endSec <= start || seg.startSec >= end) {
+      next.push(seg);
+      continue;
+    }
+    if (seg.startSec < start) {
+      next.push({
+        ...seg,
+        id: `${seg.id}-pre`,
+        endSec: start,
+      });
+    }
+    if (seg.endSec > end) {
+      next.push({
+        ...seg,
+        id: `${seg.id}-post`,
+        startSec: end,
+      });
+    }
+  }
+  next.push({
+    id: `comp-${takeId}-${Math.round(start * 1000)}-${Math.round(end * 1000)}`,
+    takeId,
+    startSec: start,
+    endSec: end,
+  });
+  return next.sort((a, b) => a.startSec - b.startSec);
+}
+
+/**
+ * Validates comp segment boundaries against the available takes.
+ */
+export function validateCompSegments(
+  takes: TakeLaneEntry[],
+  segments: CompRegionSegment[]
+): { valid: boolean; errors: string[] } {
+  const takeMap = new Map(takes.map((t) => [t.id, t]));
+  const errors: string[] = [];
+  const sorted = [...segments].sort((a, b) => a.startSec - b.startSec);
+
+  for (let i = 0; i < sorted.length; i++) {
+    const seg = sorted[i];
+    if (!takeMap.has(seg.takeId)) {
+      errors.push(`Comp segment ${seg.id} references unknown take ${seg.takeId}.`);
+    }
+    if (seg.endSec <= seg.startSec) {
+      errors.push(`Comp segment ${seg.id} has empty or inverted bounds.`);
+    }
+    if (i > 0 && seg.startSec < sorted[i - 1].endSec - 1e-6) {
+      errors.push(`Comp segment ${seg.id} overlaps previous segment ${sorted[i - 1].id}.`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Renders comped multi-channel Float32 buffers across takes with optional short edge smoothing.
+ */
+export function assembleCompChannels(
+  takes: TakeLaneEntry[],
+  segments: CompRegionSegment[],
+  sampleRate: number,
+  edgeFadeSec: number = 0.002
+): Float32Array[] {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const takeMap = new Map(takes.map((t) => [t.id, t]));
+  const channelCount = Math.max(1, takes[0]?.channels.length ?? 1);
+  const totalSec = segments.reduce((max, s) => Math.max(max, s.endSec), 0);
+  const totalFrames = Math.max(0, Math.ceil(totalSec * safeRate));
+  const out = Array.from({ length: channelCount }, () => new Float32Array(totalFrames));
+  const fadeFrames = Math.max(0, Math.round(edgeFadeSec * safeRate));
+
+  for (const seg of segments) {
+    const take = takeMap.get(seg.takeId);
+    if (!take || seg.endSec <= seg.startSec) continue;
+    const startFrame = Math.max(0, Math.round(seg.startSec * safeRate));
+    const endFrame = Math.min(totalFrames, Math.round(seg.endSec * safeRate));
+    const segLen = endFrame - startFrame;
+    if (segLen <= 0) continue;
+
+    for (let chIdx = 0; chIdx < channelCount; chIdx++) {
+      const src = take.channels[Math.min(chIdx, take.channels.length - 1)];
+      if (!src) continue;
+      const dst = out[chIdx];
+      for (let i = 0; i < segLen; i++) {
+        const frame = startFrame + i;
+        if (frame >= src.length) break;
+        let gain = 1;
+        if (fadeFrames > 0) {
+          if (i < fadeFrames) gain = Math.min(gain, (i + 1) / fadeFrames);
+          if (segLen - 1 - i < fadeFrames) gain = Math.min(gain, (segLen - i) / fadeFrames);
+        }
+        dst[frame] = src[frame] * gain;
+      }
+    }
+  }
+  return out;
 }
