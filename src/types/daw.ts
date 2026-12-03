@@ -263,6 +263,23 @@ export interface AudioCapabilityReport {
   fallbackReason: string | null;
 }
 
+export type AudioErrorCode =
+  | 'CONTEXT_UNAVAILABLE'
+  | 'CONTEXT_RESUME_FAILED'
+  | 'ASSET_FETCH_FAILED'
+  | 'DECODE_FAILED'
+  | 'GRAPH_ERROR'
+  | 'OFFLINE_RENDER_FAILED'
+  | 'BUDGET_EXCEEDED';
+
+export interface AudioEngineErrorRecord {
+  code: AudioErrorCode;
+  message: string;
+  recoverable: boolean;
+  timestamp: string;
+  context?: Record<string, string | number | boolean>;
+}
+
 export const TRACK_COLORS = [
   '#A78BFA',
   '#F472B6',
