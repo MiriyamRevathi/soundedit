@@ -1,6 +1,15 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioEngineError, detectAudioCapabilities, SoundForgeAudioEngine } from '../audioEngine';
+import {
+  AudioEngineError,
+  computeEffectiveTrackGain,
+  computeTimeDomainMetrics,
+  detectAudioCapabilities,
+  getClipDurationSafe,
+  resolveClipScheduleWindow,
+  SoundForgeAudioEngine,
+} from '../audioEngine';
+import type { AudioClip, TrackGroup } from '../../types/daw';
 
 function createMockAudioContextClass(sampleRate = 44100, initialState: AudioContextState = 'running') {
   return class MockAudioContext {
@@ -187,5 +196,74 @@ describe('Centralized audio error reporting (PR 003)', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe('Deterministic audio-engine unit tests (PR 004)', () => {
+  it('computes peak, rms, and clipped sample counts for silence, sine, clipping, and NaN buffers', () => {
+    assert.deepEqual(computeTimeDomainMetrics(new Float32Array(0)), { peak: 0, rms: 0, clippedSamples: 0 });
+    assert.deepEqual(computeTimeDomainMetrics(new Float32Array(256)), { peak: 0, rms: 0, clippedSamples: 0 });
+
+    const sine = new Float32Array(44100);
+    for (let i = 0; i < sine.length; i++) {
+      sine[i] = Math.sin((2 * Math.PI * 440 * i) / 44100);
+    }
+    const sineMetrics = computeTimeDomainMetrics(sine);
+    assert.ok(Math.abs(sineMetrics.peak - 1) < 0.005);
+    assert.ok(Math.abs(sineMetrics.rms - Math.SQRT1_2) < 0.005);
+    assert.equal(sineMetrics.clippedSamples, 0);
+
+    const dirty = new Float32Array([0.5, 1.25, -1.5, Number.NaN, Number.POSITIVE_INFINITY]);
+    const dirtyMetrics = computeTimeDomainMetrics(dirty);
+    assert.equal(dirtyMetrics.peak, 1.5);
+    assert.equal(dirtyMetrics.clippedSamples, 2);
+  });
+
+  it('computes effective track gain across mute, solo, and group combinations', () => {
+    const groups: TrackGroup[] = [
+      { id: 'g1', name: 'Rhythm', color: '#A78BFA', volume: 0.5, muted: false },
+      { id: 'g2', name: 'MutedGroup', color: '#F472B6', volume: 1.0, muted: true },
+    ];
+    assert.equal(computeEffectiveTrackGain({ volume: 0.8, muted: false, solo: false, groupId: 'g1' }, groups, false), 0.4);
+    assert.equal(computeEffectiveTrackGain({ volume: 0.8, muted: true, solo: false, groupId: 'g1' }, groups, false), 0);
+    assert.equal(computeEffectiveTrackGain({ volume: 0.8, muted: false, solo: false, groupId: 'g2' }, groups, false), 0);
+    assert.equal(computeEffectiveTrackGain({ volume: 0.8, muted: false, solo: false, groupId: 'g1' }, groups, true), 0);
+    assert.equal(computeEffectiveTrackGain({ volume: 0.8, muted: false, solo: true, groupId: 'g1' }, groups, true), 0.4);
+  });
+
+  it('resolves clip schedule windows, pre-roll offsets, fade clamping, and boundary rejections', () => {
+    const baseClip: AudioClip = {
+      id: 'c1',
+      name: 'Stem',
+      fileName: 'stem.wav',
+      sourceType: 'project',
+      startTime: 2.0,
+      offset: 0.5,
+      duration: 4.0,
+      sourceDuration: 6.0,
+      fadeIn: 3.0,
+      fadeOut: 3.0,
+      gain: 0.9,
+      color: '#A78BFA',
+    };
+
+    const full = resolveClipScheduleWindow(baseClip, 0, 10, 6.0);
+    assert.ok(full);
+    assert.equal(full.scheduleWhen, 12);
+    assert.equal(full.bufferOffset, 0.5);
+    assert.equal(full.playDuration, 4.0);
+    assert.ok(Math.abs(full.fadeIn - 1.8) < 1e-6);
+    assert.ok(Math.abs(full.fadeOut - 1.8) < 1e-6);
+
+    const mid = resolveClipScheduleWindow(baseClip, 3.5, 10, 6.0);
+    assert.ok(mid);
+    assert.equal(mid.scheduleWhen, 10);
+    assert.equal(mid.bufferOffset, 2.0);
+    assert.equal(mid.playDuration, 2.5);
+    assert.equal(mid.fadeIn, 0);
+
+    assert.equal(resolveClipScheduleWindow(baseClip, 6.0, 10, 6.0), null);
+    assert.equal(resolveClipScheduleWindow({ ...baseClip, offset: 6.0 }, 0, 10, 6.0), null);
+    assert.equal(getClipDurationSafe({ ...baseClip, duration: 0.001 }), 0.05);
   });
 });
