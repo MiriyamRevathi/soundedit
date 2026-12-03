@@ -7,6 +7,7 @@ import {
   buildAudioCaptureConstraints,
   classifyMediaDeviceError,
   enumerateAudioInputDevices,
+  negotiateRecordingFormat,
   queryMicPermissionState,
   resolveSelectedInputDeviceId,
 } from '../audio/recordingEngine';
@@ -34,24 +35,15 @@ interface RecordedTake {
   savedToProject: boolean;
 }
 
-const CANDIDATE_FORMATS = [
-  { label: 'WebM · Opus (Low Latency)', mime: 'audio/webm;codecs=opus', ext: 'webm' },
-  { label: 'WebM · Standard Audio', mime: 'audio/webm', ext: 'webm' },
-  { label: 'OGG · Opus', mime: 'audio/ogg;codecs=opus', ext: 'ogg' },
-  { label: 'MP4 · AAC', mime: 'audio/mp4', ext: 'm4a' },
-];
-
 export const RecordingStudioModule: React.FC<RecordingStudioModuleProps> = ({
   project,
   onRecordingStateChange,
   onSaveRecordingToProject,
 }) => {
-  const supportedFormats = useMemo(() => {
-    if (typeof MediaRecorder === 'undefined') return [];
-    return CANDIDATE_FORMATS.filter((f) => MediaRecorder.isTypeSupported(f.mime));
-  }, []);
+  const formatNegotiation = useMemo(() => negotiateRecordingFormat(), []);
+  const supportedFormats = formatNegotiation.supportedFormats;
 
-  const [selectedMime, setSelectedMime] = useState<string>(supportedFormats[0]?.mime ?? '');
+  const [selectedMime, setSelectedMime] = useState<string>(formatNegotiation.selectedMime);
   const [targetTrackId, setTargetTrackId] = useState<string>(
     project.tracks.find((t) => t.armed)?.id ?? project.tracks[0]?.id ?? ''
   );

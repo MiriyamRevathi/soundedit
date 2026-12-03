@@ -5,6 +5,7 @@ import {
   classifyMediaDeviceError,
   createRecordingDeviceStatus,
   enumerateAudioInputDevices,
+  negotiateRecordingFormat,
   queryMicPermissionState,
   resolveSelectedInputDeviceId,
 } from '../recordingEngine.ts';
@@ -110,5 +111,29 @@ describe('Phase 4 recordingEngine — PR 032 input device selection', () => {
       sampleRate: 48000,
       channelCount: 1,
     });
+  });
+});
+
+describe('Phase 4 recordingEngine — PR 033 format capability negotiation', () => {
+  it('selects preferred codec when supported and falls back otherwise', () => {
+    const isSupported = (mime: string) => mime === 'audio/mp4' || mime === 'audio/webm';
+    const preferred = negotiateRecordingFormat('audio/mp4', isSupported, true);
+    assert.equal(preferred.fallbackMode, 'preferred');
+    assert.equal(preferred.selectedMime, 'audio/mp4');
+
+    const alternate = negotiateRecordingFormat('audio/webm;codecs=opus', isSupported, true);
+    assert.equal(alternate.fallbackMode, 'supported-alternate');
+    assert.equal(alternate.selectedMime, 'audio/webm');
+    assert.equal(alternate.supportedFormats.length, 2);
+  });
+
+  it('falls back to browser-default when no candidate MIME passes and pcm-wav without MediaRecorder', () => {
+    const browserDefault = negotiateRecordingFormat('audio/webm', () => false, true);
+    assert.equal(browserDefault.fallbackMode, 'browser-default');
+    assert.equal(browserDefault.selectedMime, '');
+
+    const pcmFallback = negotiateRecordingFormat(null, null, false);
+    assert.equal(pcmFallback.fallbackMode, 'pcm-wav');
+    assert.equal(pcmFallback.supportedFormats.length, 0);
   });
 });

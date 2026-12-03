@@ -1,4 +1,10 @@
-import type { AudioInputDeviceInfo, MicPermissionState, RecordingDeviceStatus } from '../types/daw';
+import type {
+  AudioInputDeviceInfo,
+  MicPermissionState,
+  RecordingDeviceStatus,
+  RecordingFormatCandidate,
+  RecordingFormatNegotiation,
+} from '../types/daw';
 
 export interface ClassifiedMediaDeviceError {
   permission: MicPermissionState;
@@ -208,4 +214,80 @@ export function buildAudioCaptureConstraints(
     audio.channelCount = options.channelCount;
   }
   return { audio };
+}
+
+export const CANDIDATE_RECORDING_FORMATS: RecordingFormatCandidate[] = [
+  { label: 'WebM · Opus (Low Latency)', mime: 'audio/webm;codecs=opus', ext: 'webm', codecPriority: 1 },
+  { label: 'WebM · Standard Audio', mime: 'audio/webm', ext: 'webm', codecPriority: 2 },
+  { label: 'OGG · Opus', mime: 'audio/ogg;codecs=opus', ext: 'ogg', codecPriority: 3 },
+  { label: 'MP4 · AAC', mime: 'audio/mp4', ext: 'm4a', codecPriority: 4 },
+];
+
+/**
+ * Negotiates supported MediaRecorder MIME formats and resolves a deterministic
+ * fallback strategy when the preferred codec or MediaRecorder API is unavailable.
+ */
+export function negotiateRecordingFormat(
+  preferredMime?: string | null,
+  isTypeSupportedFn?: ((mime: string) => boolean) | null,
+  hasMediaRecorder: boolean = typeof MediaRecorder !== 'undefined'
+): RecordingFormatNegotiation {
+  if (!hasMediaRecorder) {
+    return {
+      supportedFormats: [],
+      selectedFormat: null,
+      selectedMime: '',
+      fallbackMode: 'pcm-wav',
+      reason: 'MediaRecorder API unavailable; falling back to uncompressed PCM WAV capture.',
+    };
+  }
+
+  const checkSupported =
+    isTypeSupportedFn ??
+    ((mime: string) =>
+      typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+        ? MediaRecorder.isTypeSupported(mime)
+        : false);
+
+  const supportedFormats = CANDIDATE_RECORDING_FORMATS.filter((candidate) => {
+    try {
+      return checkSupported(candidate.mime);
+    } catch {
+      return false;
+    }
+  }).sort((a, b) => a.codecPriority - b.codecPriority);
+
+  if (preferredMime) {
+    const preferredMatch = supportedFormats.find((f) => f.mime === preferredMime);
+    if (preferredMatch) {
+      return {
+        supportedFormats,
+        selectedFormat: preferredMatch,
+        selectedMime: preferredMatch.mime,
+        fallbackMode: 'preferred',
+        reason: `Using preferred format ${preferredMatch.label}.`,
+      };
+    }
+  }
+
+  if (supportedFormats.length > 0) {
+    const first = supportedFormats[0];
+    return {
+      supportedFormats,
+      selectedFormat: first,
+      selectedMime: first.mime,
+      fallbackMode: preferredMime ? 'supported-alternate' : 'preferred',
+      reason: preferredMime
+        ? `Preferred format ${preferredMime} is unsupported; switched to ${first.label}.`
+        : `Selected highest-priority supported format ${first.label}.`,
+    };
+  }
+
+  return {
+    supportedFormats: [],
+    selectedFormat: null,
+    selectedMime: '',
+    fallbackMode: 'browser-default',
+    reason: 'No explicit MIME codec matched; using browser default MediaRecorder container.',
+  };
 }

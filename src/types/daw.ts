@@ -683,3 +683,18 @@ export interface AudioInputDeviceInfo {
   isDefault: boolean;
 }
 
+export interface RecordingFormatCandidate {
+  label: string;
+  mime: string;
+  ext: string;
+  codecPriority: number;
+}
+
+export interface RecordingFormatNegotiation {
+  supportedFormats: RecordingFormatCandidate[];
+  selectedFormat: RecordingFormatCandidate | null;
+  selectedMime: string;
+  fallbackMode: 'preferred' | 'supported-alternate' | 'browser-default' | 'pcm-wav';
+  reason: string;
+}
+
