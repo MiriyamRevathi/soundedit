@@ -1,14 +1,17 @@
-import type {
-  MidiControlEvent,
-  MidiControllerSnapshot,
-  MidiExpressionLane,
-  MidiNote,
-  MidiNoteValidationResult,
-  MidiPitchBendEvent,
-  PianoRollQuantizeConfig,
-  PianoRollSnapDivision,
-  SmfParseResult,
-  SynthSettings,
+import {
+  createDefaultSynth,
+  type MidiControlEvent,
+  type MidiControllerSnapshot,
+  type MidiExpressionLane,
+  type MidiNote,
+  type MidiNoteValidationResult,
+  type MidiPitchBendEvent,
+  type PianoRollQuantizeConfig,
+  type PianoRollSnapDivision,
+  type SmfParseResult,
+  type SynthPresetPayload,
+  type SynthPresetValidationResult,
+  type SynthSettings,
 } from '../types/daw';
 
 export function midiNoteToFreq(midi: number): number {
@@ -643,4 +646,129 @@ export class MidiControllerTracker {
       sustainedPitches: Array.from(this.sustainedNotes).sort((a, b) => a - b),
     };
   }
+}
+
+export const SYNTH_PRESET_SCHEMA_VERSION = 1;
+
+const ALLOWED_OSCILLATORS: OscillatorType[] = ['sine', 'square', 'sawtooth', 'triangle'];
+
+/**
+ * Sanitizes and clamps a partial SynthSettings patch against safe oscillator/filter/envelope ranges.
+ */
+export function sanitizeSynthSettings(partial: Partial<SynthSettings>): SynthSettings {
+  const defaults = createDefaultSynth();
+  const clampNum = (v: unknown, min: number, max: number, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+  const pickWave = (v: unknown, fb: OscillatorType): OscillatorType =>
+    typeof v === 'string' && (ALLOWED_OSCILLATORS as string[]).includes(v)
+      ? (v as OscillatorType)
+      : fb;
+
+  return {
+    waveform: pickWave(partial.waveform, defaults.waveform),
+    subWaveform: pickWave(partial.subWaveform, defaults.subWaveform),
+    subMix: clampNum(partial.subMix, 0, 1, defaults.subMix),
+    detune: clampNum(partial.detune, 0, 100, defaults.detune),
+    octave: Math.round(clampNum(partial.octave, -3, 3, defaults.octave)),
+    cutoff: clampNum(partial.cutoff, 60, 18000, defaults.cutoff),
+    resonance: clampNum(partial.resonance, 0.1, 20, defaults.resonance),
+    attack: clampNum(partial.attack, 0.002, 5, defaults.attack),
+    decay: clampNum(partial.decay, 0.01, 5, defaults.decay),
+    sustain: clampNum(partial.sustain, 0, 1, defaults.sustain),
+    release: clampNum(partial.release, 0.01, 8, defaults.release),
+    gain: clampNum(partial.gain, 0, 1, defaults.gain),
+  };
+}
+
+export const BUILT_IN_SYNTH_PRESETS: SynthPresetPayload[] = [
+  {
+    schemaVersion: SYNTH_PRESET_SCHEMA_VERSION,
+    id: 'preset-velvet-pad',
+    name: 'Velvet Analog Pad',
+    category: 'pad',
+    author: 'SoundForge',
+    settings: createDefaultSynth(),
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    schemaVersion: SYNTH_PRESET_SCHEMA_VERSION,
+    id: 'preset-sub-bass',
+    name: 'Deep Reese Sub',
+    category: 'bass',
+    author: 'SoundForge',
+    settings: sanitizeSynthSettings({
+      waveform: 'sawtooth',
+      subWaveform: 'sine',
+      subMix: 0.75,
+      detune: 18,
+      octave: -1,
+      cutoff: 780,
+      resonance: 3.2,
+      attack: 0.012,
+      decay: 0.35,
+      sustain: 0.8,
+      release: 0.28,
+    }),
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+/**
+ * Serializes a SynthPresetPayload into formatted JSON text with sanitized parameters.
+ */
+export function serializeSynthPreset(
+  name: string,
+  settings: SynthSettings,
+  category: SynthPresetPayload['category'] = 'lead',
+  id?: string
+): string {
+  const payload: SynthPresetPayload = {
+    schemaVersion: SYNTH_PRESET_SCHEMA_VERSION,
+    id: id?.trim() || `preset-${Date.now()}`,
+    name: name.trim() || 'Untitled Patch',
+    category,
+    author: 'SoundForge User',
+    settings: sanitizeSynthSettings(settings),
+    createdAt: new Date().toISOString(),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Parses and validates a serialized JSON synth preset payload safely.
+ */
+export function deserializeSynthPreset(rawJson: string): SynthPresetValidationResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return { valid: false, preset: null, errors: [`Invalid JSON: ${(err as Error).message}`] };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { valid: false, preset: null, errors: ['Preset payload must be a JSON object.'] };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!obj.settings || typeof obj.settings !== 'object') {
+    return { valid: false, preset: null, errors: ['Preset payload is missing a settings object.'] };
+  }
+
+  const validCats: SynthPresetPayload['category'][] = ['bass', 'lead', 'pad', 'pluck', 'keys'];
+  const cat = validCats.includes(obj.category as SynthPresetPayload['category'])
+    ? (obj.category as SynthPresetPayload['category'])
+    : 'lead';
+
+  return {
+    valid: true,
+    preset: {
+      schemaVersion:
+        typeof obj.schemaVersion === 'number' ? obj.schemaVersion : SYNTH_PRESET_SCHEMA_VERSION,
+      id: typeof obj.id === 'string' && obj.id.trim() ? obj.id : 'imported-preset',
+      name: typeof obj.name === 'string' && obj.name.trim() ? obj.name : 'Imported Patch',
+      category: cat,
+      author: typeof obj.author === 'string' ? obj.author : 'Unknown',
+      settings: sanitizeSynthSettings(obj.settings as Partial<SynthSettings>),
+      createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
+    },
+    errors: [],
+  };
 }

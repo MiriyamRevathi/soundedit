@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BUILT_IN_SYNTH_PRESETS,
   MidiControllerTracker,
   applyVelocityRamp,
   computePitchBendSemitones,
+  deserializeSynthPreset,
   evaluateMidiExpressionAtBeat,
   exportMidiNotesToSmfBytes,
   humanizeNoteVelocities,
@@ -13,6 +15,7 @@ import {
   quantizeBeatPosition,
   quantizeMidiNotes,
   scaleNoteVelocities,
+  serializeSynthPreset,
   snapDivisionToBeats,
   validateMidiNote,
 } from '../synthEngine.ts';
@@ -145,5 +148,21 @@ describe('Phase 7 synthEngine — PR 065 sustain and modulation controller suppo
 
     cc.applyControlChange(1, 127); // full mod wheel
     assert.ok(cc.computeModulatedCutoffHz(1000, 1) > 1990);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 066 synth preset serialization', () => {
+  it('serializes, deserializes, and sanitizes synth presets with schema validation', () => {
+    const bass = BUILT_IN_SYNTH_PRESETS[1];
+    const json = serializeSynthPreset(bass.name, { ...bass.settings, cutoff: 99999 }, 'bass', bass.id);
+    const parsed = deserializeSynthPreset(json);
+
+    assert.equal(parsed.valid, true);
+    assert.equal(parsed.preset?.id, 'preset-sub-bass');
+    assert.equal(parsed.preset?.settings.cutoff, 18000);
+    assert.equal(parsed.preset?.category, 'bass');
+
+    const bad = deserializeSynthPreset('not json');
+    assert.equal(bad.valid, false);
   });
 });
