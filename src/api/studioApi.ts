@@ -1,4 +1,5 @@
 import type {
+  AutosaveRecoveryPrompt,
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
@@ -130,6 +131,23 @@ export const studioApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ relinks }),
     });
+  },
+
+  async getAutosaveRecoveryPrompt(id: string): Promise<AutosaveRecoveryPrompt> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/autosave`);
+  },
+
+  async saveProjectAutosave(project: ProjectData): Promise<{ savedAt: string; projectId: string }> {
+    const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
+    return jsonRequest(`/api/projects/${encodeURIComponent(project.id)}/autosave`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(versioned),
+    });
+  },
+
+  async discardProjectAutosave(id: string): Promise<{ cleared: boolean }> {
+    return jsonRequest(`/api/projects/${encodeURIComponent(id)}/autosave`, { method: 'DELETE' });
   },
 
   async uploadProjectAudio(

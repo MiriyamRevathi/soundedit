@@ -1,4 +1,5 @@
 import type {
+  AutosaveRecoveryPrompt,
   ExportRecord,
   LibraryAsset,
   MediaAssetIndex,
@@ -267,4 +268,30 @@ export async function exportProjectMixdown(
     throw new Error(body.error || 'Export failed');
   }
   return res.json();
+}
+
+export async function getAutosaveRecoveryPrompt(id: string): Promise<AutosaveRecoveryPrompt> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}/autosave`);
+  if (!res.ok) {
+    throw new Error('Failed to check autosave draft');
+  }
+  return res.json();
+}
+
+export async function saveProjectAutosave(project: ProjectData): Promise<{ savedAt: string; projectId: string }> {
+  const versioned = stampProjectSchemaVersion(project as unknown as Record<string, unknown>);
+  const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/autosave`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(versioned),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to save autosave draft');
+  }
+  return res.json();
+}
+
+export async function discardProjectAutosave(id: string): Promise<void> {
+  await fetch(`/api/projects/${encodeURIComponent(id)}/autosave`, { method: 'DELETE' });
 }
