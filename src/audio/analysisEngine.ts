@@ -196,3 +196,123 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     spectrogramBins: halfBins,
   };
 }
+
+export type FftWindowType = 'rectangular' | 'hann' | 'hamming' | 'blackman-harris' | 'flat-top';
+
+export interface CalibratedWindowSpec {
+  window: Float32Array;
+  coherentGain: number;
+  enbwBins: number;
+}
+
+export interface CalibratedFftResult {
+  frequenciesHz: Float32Array;
+  magnitudesDb: Float32Array;
+  magnitudesLinear: Float32Array;
+  windowType: FftWindowType;
+  coherentGain: number;
+  enbwBins: number;
+  dominantFrequencyHz: number;
+}
+
+/**
+ * Generates a periodic FFT analysis window with exact empirical coherent gain and ENBW metadata.
+ */
+export function buildCalibratedFftWindow(
+  size: number,
+  windowType: FftWindowType = 'hann'
+): CalibratedWindowSpec {
+  const n = Math.max(8, Math.pow(2, Math.round(Math.log2(Math.max(8, size)))));
+  const window = new Float32Array(n);
+  let sum = 0;
+  let sumSq = 0;
+
+  for (let i = 0; i < n; i++) {
+    const theta = (2 * Math.PI * i) / n;
+    let w = 1;
+    switch (windowType) {
+      case 'rectangular':
+        w = 1;
+        break;
+      case 'hann':
+        w = 0.5 * (1 - Math.cos(theta));
+        break;
+      case 'hamming':
+        w = 0.54 - 0.46 * Math.cos(theta);
+        break;
+      case 'blackman-harris':
+        w =
+          0.35875 -
+          0.48829 * Math.cos(theta) +
+          0.14128 * Math.cos(2 * theta) -
+          0.01168 * Math.cos(3 * theta);
+        break;
+      case 'flat-top':
+        w =
+          0.21557895 -
+          0.41663158 * Math.cos(theta) +
+          0.277263158 * Math.cos(2 * theta) -
+          0.083578947 * Math.cos(3 * theta) +
+          0.006947368 * Math.cos(4 * theta);
+        break;
+    }
+    window[i] = w;
+    sum += w;
+    sumSq += w * w;
+  }
+
+  const coherentGain = sum / n;
+  const enbwBins = sum > 0 ? (n * sumSq) / (sum * sum) : 1;
+  return { window, coherentGain, enbwBins };
+}
+
+/**
+ * Computes a coherent-gain calibrated single-sided amplitude spectrum in linear and dBFS units.
+ */
+export function computeCalibratedFftSpectrum(
+  samples: Float32Array,
+  sampleRate: number,
+  options: { fftSize?: number; windowType?: FftWindowType } = {}
+): CalibratedFftResult {
+  const fftSize = Math.max(64, Math.pow(2, Math.round(Math.log2(options.fftSize ?? 2048))));
+  const windowType = options.windowType ?? 'hann';
+  const { window, coherentGain, enbwBins } = buildCalibratedFftWindow(fftSize, windowType);
+
+  const re = new Float32Array(fftSize);
+  const im = new Float32Array(fftSize);
+  const copyLen = Math.min(samples.length, fftSize);
+  for (let i = 0; i < copyLen; i++) {
+    re[i] = samples[i] * window[i];
+  }
+  fftRadix2(re, im);
+
+  const halfBins = fftSize / 2;
+  const frequenciesHz = new Float32Array(halfBins);
+  const magnitudesLinear = new Float32Array(halfBins);
+  const magnitudesDb = new Float32Array(halfBins);
+  const scaleBase = fftSize * Math.max(1e-9, coherentGain);
+
+  let dominantBin = 1;
+  let maxMag = -1;
+  for (let k = 0; k < halfBins; k++) {
+    const rawMag = Math.hypot(re[k], im[k]);
+    const amp = k === 0 ? rawMag / scaleBase : (2 * rawMag) / scaleBase;
+    magnitudesLinear[k] = amp;
+    magnitudesDb[k] = Math.max(-120, amp <= 1e-6 ? -120 : 20 * Math.log10(amp));
+    frequenciesHz[k] = (k * sampleRate) / fftSize;
+    if (k >= 1 && amp > maxMag) {
+      maxMag = amp;
+      dominantBin = k;
+    }
+  }
+
+  return {
+    frequenciesHz,
+    magnitudesDb,
+    magnitudesLinear,
+    windowType,
+    coherentGain,
+    enbwBins,
+    dominantFrequencyHz: frequenciesHz[dominantBin] ?? 0,
+  };
+}
