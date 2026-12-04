@@ -1174,3 +1174,16 @@ export interface InstrumentPerformanceMetrics {
   peakVoices: number;
 }
 
+// Phase 8: Beat Maker & Sound Library Domain Types
+export interface DrumStepMetadata {
+  probability: number; // 0..1
+  ratchets: number; // 1..8 subdivisions
+}
+
+export interface BeatPatternEnvelope {
+  schemaVersion: number;
+  pattern: DrumPattern;
+  stepMeta?: Partial<Record<DrumLaneKey, Record<number, DrumStepMetadata>>>;
+  updatedAt: string;
+}
+

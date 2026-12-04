@@ -1,4 +1,4 @@
-import type { DrumLaneKey, DrumPattern } from '../types/daw';
+import type { BeatPatternEnvelope, DrumLaneKey, DrumPattern } from '../types/daw';
 
 export const DRUM_LANES: { key: DrumLaneKey; label: string; color: string }[] = [
   { key: 'kick', label: 'Kick', color: '#F472B6' },
@@ -186,4 +186,95 @@ export async function renderDrumPatternToBuffer(
   }
 
   return offline.startRendering();
+}
+
+export const BEAT_PATTERN_SCHEMA_VERSION = 2;
+
+const ALL_DRUM_LANES: DrumLaneKey[] = [
+  'kick',
+  'snare',
+  'closedHat',
+  'openHat',
+  'clap',
+  'rim',
+  'tom',
+  'perc',
+];
+
+/**
+ * Wraps a DrumPattern in a versioned BeatPatternEnvelope for persistence and migration.
+ */
+export function wrapBeatPatternEnvelope(pattern: DrumPattern): BeatPatternEnvelope {
+  return {
+    schemaVersion: BEAT_PATTERN_SCHEMA_VERSION,
+    pattern,
+    stepMeta: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Migrates legacy unversioned DrumPattern payloads or v1 envelopes to current v2 schema.
+ */
+export function migrateBeatPatternEnvelope(raw: unknown): BeatPatternEnvelope {
+  const isWrapped =
+    Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw) && 'pattern' in (raw as Record<string, unknown>);
+  const rawObj = (raw ?? {}) as Record<string, unknown>;
+  const patObj = (isWrapped ? rawObj.pattern : rawObj) as Partial<DrumPattern>;
+  const steps = Math.max(8, Math.min(64, Math.floor(Number(patObj.steps) || 16)));
+  const swing = Math.max(0, Math.min(0.65, Number.isFinite(patObj.swing) ? Number(patObj.swing) : 0.08));
+
+  const lanes = {} as Record<DrumLaneKey, number[]>;
+  const volumes = {} as Record<DrumLaneKey, number>;
+  for (const lane of ALL_DRUM_LANES) {
+    const srcArr = Array.isArray(patObj.lanes?.[lane]) ? patObj.lanes![lane] : [];
+    const normalized = new Array<number>(steps).fill(0);
+    for (let i = 0; i < Math.min(steps, srcArr.length); i++) {
+      const v = Number(srcArr[i]);
+      normalized[i] = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    }
+    lanes[lane] = normalized;
+    const vol = Number(patObj.volumes?.[lane]);
+    volumes[lane] = Number.isFinite(vol) ? Math.max(0, Math.min(1.5, vol)) : 0.8;
+  }
+
+  return {
+    schemaVersion: BEAT_PATTERN_SCHEMA_VERSION,
+    pattern: {
+      id: typeof patObj.id === 'string' && patObj.id.trim() ? patObj.id : 'pat-migrated',
+      name: typeof patObj.name === 'string' && patObj.name.trim() ? patObj.name : 'Migrated Pattern',
+      steps,
+      swing,
+      lanes,
+      volumes,
+    },
+    stepMeta:
+      isWrapped && rawObj.stepMeta && typeof rawObj.stepMeta === 'object'
+        ? (rawObj.stepMeta as BeatPatternEnvelope['stepMeta'])
+        : {},
+    updatedAt: typeof rawObj.updatedAt === 'string' ? rawObj.updatedAt : new Date().toISOString(),
+  };
+}
+
+/**
+ * Validates a BeatPatternEnvelope structurally against supported step lengths and lanes.
+ */
+export function validateBeatPatternSchema(envelope: BeatPatternEnvelope): {
+  valid: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  if (envelope.schemaVersion > BEAT_PATTERN_SCHEMA_VERSION || envelope.schemaVersion < 1) {
+    errors.push(`Unsupported beat pattern schemaVersion: ${envelope.schemaVersion}`);
+  }
+  if (!envelope.pattern || typeof envelope.pattern.steps !== 'number' || envelope.pattern.steps < 8) {
+    errors.push('Pattern steps must be >= 8.');
+  }
+  for (const lane of ALL_DRUM_LANES) {
+    const arr = envelope.pattern?.lanes?.[lane];
+    if (!Array.isArray(arr) || arr.length !== envelope.pattern.steps) {
+      errors.push(`Lane "${lane}" length does not match pattern steps (${envelope.pattern?.steps}).`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
 }
