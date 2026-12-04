@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ExportJobQueue, type ExportJobStatus } from '../exportPipeline.ts';
+import { encodeFloatChannelsToWavBuffer } from '../../audio/wavEncoder.ts';
 
 describe('Phase 9 exportPipeline — PR 087 export job queue and progress reporting', () => {
   it('processes queued export jobs sequentially, streams progress stages, and honors cancellation', async () => {
@@ -52,5 +53,39 @@ describe('Phase 9 exportPipeline — PR 087 export job queue and progress report
     assert.equal(queue.getJob(j2.id)?.status, 'cancelled');
     assert.equal(queue.getJob(j3.id)?.status, 'completed');
     assert.ok(seenStages.some((s) => s.id === j1.id && s.status === 'encoding' && s.progress === 0.85));
+  });
+});
+
+describe('Phase 9 wavEncoder — PR 088 WAV bit-depth and dither options', () => {
+  it('encodes 16-bit, 24-bit PCM, and 32-bit float headers accurately and decorrelates low-level signal via TPDF dither', () => {
+    const sampleRate = 48000;
+    const frames = 2048;
+    // Ultra-quiet -93 dBFS sine below 0.5 LSB of 16-bit PCM (0x8000^-1 = -90.3 dB)
+    const tiny = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      tiny[i] = 0.00001 * Math.sin((2 * Math.PI * 1000 * i) / sampleRate);
+    }
+
+    const pcm16None = new DataView(encodeFloatChannelsToWavBuffer([tiny], sampleRate, 16, { dither: 'none' }));
+    const pcm16Tpdf = new DataView(encodeFloatChannelsToWavBuffer([tiny], sampleRate, 16, { dither: 'tpdf', ditherSeed: 99 }));
+    const pcm24Shaped = new DataView(encodeFloatChannelsToWavBuffer([tiny], sampleRate, 24, { dither: 'noise-shaped', ditherSeed: 99 }));
+    const float32 = new DataView(encodeFloatChannelsToWavBuffer([tiny], sampleRate, 32));
+
+    assert.equal(pcm16None.getUint16(20, true), 1); // PCM
+    assert.equal(pcm16None.getUint16(34, true), 16);
+    assert.equal(pcm24Shaped.getUint16(34, true), 24);
+    assert.equal(pcm24Shaped.byteLength, 44 + frames * 3);
+    assert.equal(float32.getUint16(20, true), 3); // IEEE Float
+    assert.equal(float32.getUint16(34, true), 32);
+
+    // Without dither, ultra-quiet sine quantizes identically to all zeros; with TPDF it produces ±1 LSB activity
+    let nonZeroNone = 0;
+    let nonZeroTpdf = 0;
+    for (let i = 0; i < frames; i++) {
+      if (pcm16None.getInt16(44 + i * 2, true) !== 0) nonZeroNone++;
+      if (pcm16Tpdf.getInt16(44 + i * 2, true) !== 0) nonZeroTpdf++;
+    }
+    assert.equal(nonZeroNone, 0);
+    assert.ok(nonZeroTpdf > 100);
   });
 });
