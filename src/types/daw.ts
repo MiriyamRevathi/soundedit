@@ -1193,3 +1193,17 @@ export interface RatchetTriggerEvent {
   subIndex: number;
 }
 
+export interface DrumHumanizeConfig {
+  swingOverride?: number;
+  timingJitterMs: number;
+  velocityVariance: number;
+}
+
+export interface ScheduledDrumTriggerEvent {
+  lane: DrumLaneKey;
+  bar: number;
+  step: number;
+  timeSec: number;
+  velocity: number;
+}
+

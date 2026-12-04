@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { createDefaultDrumPatterns } from '../../types/daw.ts';
 import {
   BEAT_PATTERN_SCHEMA_VERSION,
+  computeSwingStepTimeSec,
   deserializeBeatPattern,
   duplicateBeatPattern,
   evaluateStepProbability,
   expandStepRatchetTriggers,
   migrateBeatPatternEnvelope,
+  scheduleDrumPatternEvents,
   serializeBeatPattern,
   validateBeatPatternSchema,
   wrapBeatPatternEnvelope,
@@ -68,5 +70,22 @@ describe('Phase 8 drumEngine — PR 073 per-step probability and ratchets', () =
     assert.equal(hits[1].timeSec, 1.05);
     assert.equal(hits[3].timeSec, 1.15);
     assert.ok(hits[3].velocity < hits[0].velocity);
+  });
+});
+
+describe('Phase 8 drumEngine — PR 074 swing and humanization controls', () => {
+  it('applies odd-step swing delay and seeded humanization deterministically across bars', () => {
+    const stepSec = 0.125; // 120 BPM 16th note
+    assert.equal(computeSwingStepTimeSec(0, 0, stepSec, 0.2), 0);
+    assert.equal(computeSwingStepTimeSec(1, 1, stepSec, 0.2), 0.15);
+
+    const pat = createDefaultDrumPatterns()[0];
+    const run1 = scheduleDrumPatternEvents(pat, 120, 2, { timingJitterMs: 6, velocityVariance: 0.1 }, {}, 77);
+    const run2 = scheduleDrumPatternEvents(pat, 120, 2, { timingJitterMs: 6, velocityVariance: 0.1 }, {}, 77);
+    assert.deepEqual(run1, run2);
+    assert.ok(run1.length > 0);
+    for (let i = 1; i < run1.length; i++) {
+      assert.ok(run1[i].timeSec >= run1[i - 1].timeSec);
+    }
   });
 });
