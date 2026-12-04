@@ -25,6 +25,44 @@ from python_backend.schemas import (
     ServiceErrorResponse,
 )
 
+MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
+ALLOWED_UPLOAD_MIME_TYPES = {
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "application/octet-stream",
+}
+
+
+def validate_flask_audio_upload(
+    payload: bytes,
+    content_type: str | None = None,
+    max_bytes: int = MAX_AUDIO_UPLOAD_BYTES,
+) -> None:
+    """Validates raw WAV payload size limits, Content-Type MIME allowlist, and RIFF/WAVE header."""
+    if content_type:
+        base_mime = content_type.split(";")[0].strip().lower()
+        if base_mime and base_mime not in ALLOWED_UPLOAD_MIME_TYPES:
+            raise SchemaValidationError(
+                f"Unsupported media type: {base_mime}",
+                "contentType",
+                code="UNSUPPORTED_MEDIA_TYPE",
+            )
+    if not payload:
+        raise SchemaValidationError("Audio payload must not be empty", "body", code="UPLOAD_EMPTY")
+    if len(payload) > max_bytes:
+        raise SchemaValidationError(
+            f"Audio upload exceeds maximum allowed size ({max_bytes} bytes)",
+            "body",
+            code="UPLOAD_TOO_LARGE",
+        )
+    if len(payload) < 44 or payload[:4] != b"RIFF" or payload[8:12] != b"WAVE":
+        raise SchemaValidationError(
+            "Invalid WAV upload: missing RIFF/WAVE header",
+            "body",
+            code="INVALID_WAV_HEADER",
+        )
+
 try:
     import numpy as np
 except ImportError:
@@ -133,6 +171,14 @@ def create_app():
     if Flask is None:
         raise RuntimeError("Flask is not installed. Run: pip install -r requirements.txt")
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_AUDIO_UPLOAD_BYTES
+
+    def _error_status(code: str) -> int:
+        if code == "UPLOAD_TOO_LARGE":
+            return 413
+        if code == "UNSUPPORTED_MEDIA_TYPE":
+            return 415
+        return 400
 
     @app.route("/health", methods=["GET"])
     def health():
@@ -140,30 +186,39 @@ def create_app():
 
     @app.route("/analyze", methods=["POST"])
     def analyze():
-        return jsonify(analyze_pcm_wav_bytes(request.get_data()))
+        try:
+            raw = request.get_data()
+            validate_flask_audio_upload(raw, request.content_type)
+            return jsonify(analyze_pcm_wav_bytes(raw))
+        except SchemaValidationError as exc:
+            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field_name).to_dict()), _error_status(exc.code)
 
     @app.route("/normalize", methods=["POST"])
     def normalize():
         try:
+            raw = request.get_data()
+            validate_flask_audio_upload(raw, request.content_type)
             req = NormalizeRequest.from_raw(request.args.get("targetDb", "-0.3"))
-            out = normalize_pcm_wav_bytes(request.get_data(), target_db=req.targetDb)
+            out = normalize_pcm_wav_bytes(raw, target_db=req.targetDb)
             return send_file(io.BytesIO(out), mimetype="audio/wav", download_name="normalized.wav")
         except SchemaValidationError as exc:
-            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field).to_dict()), 400
+            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field_name).to_dict()), _error_status(exc.code)
 
     @app.route("/convert", methods=["POST"])
     def convert():
         try:
+            raw = request.get_data()
+            validate_flask_audio_upload(raw, request.content_type)
             req = ConvertRequest.from_raw(
                 request.args.get("format", "mp3"),
                 request.args.get("sampleRate", "44100"),
                 request.args.get("channels", "2"),
                 request.args.get("bitrate", "320k"),
             )
-            out = convert_wav_via_ffmpeg(request.get_data(), req.format, req.sampleRate, req.channels, req.bitrate)
+            out = convert_wav_via_ffmpeg(raw, req.format, req.sampleRate, req.channels, req.bitrate)
             return send_file(io.BytesIO(out), mimetype=f"audio/{req.format}", download_name=f"export.{req.format}")
         except SchemaValidationError as exc:
-            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field).to_dict()), 400
+            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field_name).to_dict()), _error_status(exc.code)
 
     return app
 
