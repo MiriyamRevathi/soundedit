@@ -49,3 +49,27 @@ def test_shared_python_service_schemas_validate_bounds():
     assert resp["schemaVersion"] == "1.0"
     err = ServiceErrorResponse("Bad format", field="format").to_dict()
     assert err["field"] == "format"
+
+
+def test_flask_upload_size_mime_and_riff_validation():
+    sys.path.insert(0, str(ROOT / "python_backend" / "flask_audio_service"))
+    from app import validate_flask_audio_upload
+
+    fake_wav = b"RIFF" + (40).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 32
+    validate_flask_audio_upload(fake_wav, "audio/wav; charset=binary", max_bytes=1024)
+
+    with pytest.raises(SchemaValidationError) as exc_mime:
+        validate_flask_audio_upload(fake_wav, "text/html")
+    assert exc_mime.value.code == "UNSUPPORTED_MEDIA_TYPE"
+
+    with pytest.raises(SchemaValidationError) as exc_size:
+        validate_flask_audio_upload(fake_wav, "audio/wav", max_bytes=16)
+    assert exc_size.value.code == "UPLOAD_TOO_LARGE"
+
+    with pytest.raises(SchemaValidationError) as exc_empty:
+        validate_flask_audio_upload(b"", "audio/wav")
+    assert exc_empty.value.code == "UPLOAD_EMPTY"
+
+    with pytest.raises(SchemaValidationError) as exc_hdr:
+        validate_flask_audio_upload(b"MZ_NOT_A_WAV" + b"\x00" * 40, "audio/wav")
+    assert exc_hdr.value.code == "INVALID_WAV_HEADER"
