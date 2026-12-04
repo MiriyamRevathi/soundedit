@@ -316,3 +316,92 @@ export function computeCalibratedFftSpectrum(
     dominantFrequencyHz: frequenciesHz[dominantBin] ?? 0,
   };
 }
+
+export type SpectrogramFrequencyScale = 'linear' | 'log' | 'mel';
+
+export interface SpectrogramRenderConfig {
+  minFreqHz: number;
+  maxFreqHz: number;
+  scale: SpectrogramFrequencyScale;
+  dbFloor: number;
+  dbCeil: number;
+  rowCount: number;
+}
+
+export function hzToMel(hz: number): number {
+  return 2595 * Math.log10(1 + Math.max(0, hz) / 700);
+}
+
+export function melToHz(mel: number): number {
+  return 700 * (Math.pow(10, Math.max(0, mel) / 2595) - 1);
+}
+
+/**
+ * Validates and clamps spectrogram display scale, frequency bounds, and dB dynamic range.
+ */
+export function normalizeSpectrogramConfig(
+  config: Partial<SpectrogramRenderConfig>,
+  sampleRate: number = 48000
+): SpectrogramRenderConfig {
+  const nyquist = Math.max(2000, sampleRate / 2);
+  const scale: SpectrogramFrequencyScale = config.scale ?? 'log';
+  const floorHz = scale === 'log' ? 20 : 0;
+  const rawMin = Number.isFinite(config.minFreqHz) ? config.minFreqHz! : scale === 'log' ? 20 : 0;
+  const minFreqHz = Math.max(floorHz, Math.min(nyquist - 100, rawMin));
+  const rawMax = Number.isFinite(config.maxFreqHz) ? config.maxFreqHz! : nyquist;
+  const maxFreqHz = Math.max(minFreqHz + 50, Math.min(nyquist, rawMax));
+
+  const dbFloor = Math.max(-120, Math.min(-10, config.dbFloor ?? -90));
+  const dbCeil = Math.max(dbFloor + 6, Math.min(0, config.dbCeil ?? 0));
+  const rowCount = Math.max(16, Math.min(1024, Math.round(config.rowCount ?? 128)));
+
+  return { minFreqHz, maxFreqHz, scale, dbFloor, dbCeil, rowCount };
+}
+
+/**
+ * Maps a display row index (0 = bottom/minFreq, rowCount - 1 = top/maxFreq) to Hz.
+ */
+export function mapRowToFrequencyHz(
+  rowFromBottom: number,
+  config: SpectrogramRenderConfig
+): number {
+  const denom = Math.max(1, config.rowCount - 1);
+  const t = Math.max(0, Math.min(1, rowFromBottom / denom));
+  if (config.scale === 'linear') {
+    return config.minFreqHz + t * (config.maxFreqHz - config.minFreqHz);
+  }
+  if (config.scale === 'mel') {
+    const melMin = hzToMel(config.minFreqHz);
+    const melMax = hzToMel(config.maxFreqHz);
+    return melToHz(melMin + t * (melMax - melMin));
+  }
+  const fMin = Math.max(1, config.minFreqHz);
+  return fMin * Math.pow(config.maxFreqHz / fMin, t);
+}
+
+/**
+ * Resamples an FFT dB column onto normalized [0..1] display rows for a target frequency range & scale.
+ */
+export function remapSpectrogramColumnToDisplayRows(
+  frameDb: Float32Array,
+  sampleRate: number,
+  rawConfig: Partial<SpectrogramRenderConfig> = {}
+): Float32Array {
+  const cfg = normalizeSpectrogramConfig(rawConfig, sampleRate);
+  const out = new Float32Array(cfg.rowCount);
+  const binCount = frameDb.length;
+  if (binCount === 0) return out;
+  const nyquist = sampleRate / 2;
+  const dbSpan = Math.max(1, cfg.dbCeil - cfg.dbFloor);
+
+  for (let row = 0; row < cfg.rowCount; row++) {
+    const freqHz = mapRowToFrequencyHz(row, cfg);
+    const fracBin = Math.max(0, Math.min(binCount - 1, (freqHz / nyquist) * (binCount - 1)));
+    const lo = Math.floor(fracBin);
+    const hi = Math.min(binCount - 1, lo + 1);
+    const alpha = fracBin - lo;
+    const db = frameDb[lo] * (1 - alpha) + frameDb[hi] * alpha;
+    out[row] = Math.max(0, Math.min(1, (db - cfg.dbFloor) / dbSpan));
+  }
+  return out;
+}
