@@ -3,8 +3,8 @@ SoundForge — Database-Free Django Views & Local Project File Manager.
 Provides project CRUD, backup/recovery, audio upload/download, and archive export using only local JSON & WAV files.
 """
 import json
-import re
 import shutil
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,29 +12,25 @@ from django.conf import settings
 from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
-ALLOWED_AUDIO_EXTS = {".wav", ".mp3", ".ogg", ".webm", ".flac", ".m4a"}
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from python_backend.django_app.validators import (
+    ALLOWED_AUDIO_EXTS,
+    resolve_safe_path as _resolve_safe,
+    sanitize_filename as _sanitize_filename,
+    sanitize_id as _sanitize_id,
+    validate_audio_filename,
+    validate_project_create_payload,
+    validate_project_update_payload,
+)
+from python_backend.schemas import SchemaValidationError, ServiceErrorResponse
 
 
-def _sanitize_id(raw: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", (raw or "").strip()).strip("_")[:64]
-    if not cleaned or cleaned == "_SoundLibrary":
-        raise ValueError("Invalid project ID")
-    return cleaned
-
-
-def _sanitize_filename(raw: str) -> str:
-    base = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(raw or "").name)[:120]
-    if not base or base.startswith("."):
-        raise ValueError("Invalid filename")
-    return base
-
-
-def _resolve_safe(base: Path, *parts: str) -> Path:
-    resolved_base = base.resolve()
-    target = (resolved_base.joinpath(*parts)).resolve()
-    if target != resolved_base and not target.is_relative_to(resolved_base):
-        raise ValueError("Path escapes allowed storage root")
-    return target
+def _validation_error_response(exc: SchemaValidationError) -> JsonResponse:
+    status = 413 if exc.code == "PAYLOAD_TOO_LARGE" else 400
+    return JsonResponse(ServiceErrorResponse(exc.message, exc.code, exc.field_name).to_dict(), status=status)
 
 
 @require_http_methods(["GET", "POST"])
@@ -71,19 +67,23 @@ def projects_collection(request: HttpRequest) -> JsonResponse:
         items.sort(key=lambda x: x["updatedAt"], reverse=True)
         return JsonResponse({"projects": items})
 
-    body = json.loads(request.body.decode("utf-8") or "{}")
-    name = str(body.get("name", "Untitled Session")).strip()[:80]
-    proj_id = _sanitize_id(name.replace(" ", "_"))
-    proj_dir = _resolve_safe(root, proj_id)
+    try:
+        req = validate_project_create_payload(request.body)
+        proj_id = _sanitize_id(req.name.replace(" ", "_"))
+        proj_dir = _resolve_safe(root, proj_id)
+    except SchemaValidationError as exc:
+        return _validation_error_response(exc)
+
     for sub in ("audio", "exports", "assets"):
         _resolve_safe(proj_dir, sub).mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc).isoformat()
     data = {
-        **(body.get("initialData") or {}),
+        **req.initialData,
         "id": proj_id,
-        "name": name,
-        "bpm": int(body.get("bpm", 120)),
+        "name": req.name,
+        "description": req.description,
+        "bpm": req.bpm,
         "createdAt": now,
         "updatedAt": now,
     }
@@ -96,8 +96,11 @@ def projects_collection(request: HttpRequest) -> JsonResponse:
 @require_http_methods(["GET", "PUT", "DELETE"])
 def project_detail(request: HttpRequest, project_id: str) -> JsonResponse:
     root: Path = settings.PROJECTS_ROOT
-    safe_id = _sanitize_id(project_id)
-    proj_dir = _resolve_safe(root, safe_id)
+    try:
+        safe_id = _sanitize_id(project_id)
+        proj_dir = _resolve_safe(root, safe_id)
+    except SchemaValidationError as exc:
+        return _validation_error_response(exc)
     if not proj_dir.exists():
         return JsonResponse({"error": "Project not found"}, status=404)
 
@@ -118,12 +121,19 @@ def project_detail(request: HttpRequest, project_id: str) -> JsonResponse:
         return JsonResponse({"project": {**data, "id": safe_id}, "recoveredFromBackup": recovered})
 
     if request.method == "PUT":
-        payload = json.loads(request.body.decode("utf-8"))
-        if not isinstance(payload.get("tracks"), list):
-            return JsonResponse({"error": "Invalid project payload"}, status=400)
+        try:
+            validated = validate_project_update_payload(request.body)
+            payload = json.loads(request.body.decode("utf-8"))
+        except SchemaValidationError as exc:
+            return _validation_error_response(exc)
         if json_path.exists():
             shutil.copy2(json_path, backup_path)
         payload["id"] = safe_id
+        payload["tracks"] = validated.tracks
+        if validated.bpm is not None:
+            payload["bpm"] = validated.bpm
+        if validated.name is not None:
+            payload["name"] = validated.name
         payload["updatedAt"] = datetime.now(timezone.utc).isoformat()
         tmp_path = _resolve_safe(proj_dir, "project.tmp.json")
         tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -136,9 +146,12 @@ def project_detail(request: HttpRequest, project_id: str) -> JsonResponse:
 
 @require_http_methods(["GET"])
 def stream_audio(request: HttpRequest, project_id: str, filename: str) -> HttpResponse:
-    safe_id = _sanitize_id(project_id)
-    safe_file = _sanitize_filename(filename)
-    path = _resolve_safe(settings.PROJECTS_ROOT, safe_id, "audio", safe_file)
+    try:
+        safe_id = _sanitize_id(project_id)
+        safe_file = validate_audio_filename(filename)
+        path = _resolve_safe(settings.PROJECTS_ROOT, safe_id, "audio", safe_file)
+    except SchemaValidationError as exc:
+        return _validation_error_response(exc)
     if not path.exists():
         return JsonResponse({"error": "Audio file not found"}, status=404)
     return FileResponse(path.open("rb"), content_type="audio/wav")
