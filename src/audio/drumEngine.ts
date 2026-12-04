@@ -1,4 +1,10 @@
-import type { BeatPatternEnvelope, DrumLaneKey, DrumPattern } from '../types/daw';
+import type {
+  BeatPatternEnvelope,
+  DrumLaneKey,
+  DrumPattern,
+  DrumStepMetadata,
+  RatchetTriggerEvent,
+} from '../types/daw';
 
 export const DRUM_LANES: { key: DrumLaneKey; label: string; color: string }[] = [
   { key: 'kick', label: 'Kick', color: '#F472B6' },
@@ -325,4 +331,49 @@ export function duplicateBeatPattern(
     lanes,
     volumes: { ...source.volumes },
   };
+}
+
+/**
+ * Evaluates deterministic per-step trigger probability in [0, 1] using a hashed LCG roll.
+ */
+export function evaluateStepProbability(
+  probability: number,
+  stepIndex: number,
+  barIndex: number = 0,
+  seed: number = 4242
+): boolean {
+  const p = Number.isFinite(probability) ? Math.max(0, Math.min(1, probability)) : 1;
+  if (p <= 0) return false;
+  if (p >= 1) return true;
+  let hash = ((seed ^ (stepIndex * 73856093) ^ (barIndex * 19349663)) >>> 0) || 1;
+  hash = (hash * 1664525 + 1013904223) >>> 0;
+  const roll = hash / 0xffffffff;
+  return roll < p;
+}
+
+/**
+ * Expands a single step trigger into evenly spaced sub-step ratchet hits
+ * with optional velocity taper across subdivisions.
+ */
+export function expandStepRatchetTriggers(
+  stepStartSec: number,
+  stepDurationSec: number,
+  baseVelocity: number,
+  meta?: Partial<DrumStepMetadata>,
+  taper: number = 0.85
+): RatchetTriggerEvent[] {
+  const ratchets = Math.max(1, Math.min(8, Math.floor(meta?.ratchets ?? 1)));
+  const safeDur = Math.max(0.01, stepDurationSec);
+  const subDur = safeDur / ratchets;
+  const out: RatchetTriggerEvent[] = [];
+
+  for (let i = 0; i < ratchets; i++) {
+    const vel = Math.max(0.02, Math.min(1.2, baseVelocity * Math.pow(taper, i)));
+    out.push({
+      timeSec: Math.round((stepStartSec + i * subDur) * 1_000_000) / 1_000_000,
+      velocity: Math.round(vel * 10000) / 10000,
+      subIndex: i,
+    });
+  }
+  return out;
 }

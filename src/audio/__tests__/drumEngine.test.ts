@@ -5,6 +5,8 @@ import {
   BEAT_PATTERN_SCHEMA_VERSION,
   deserializeBeatPattern,
   duplicateBeatPattern,
+  evaluateStepProbability,
+  expandStepRatchetTriggers,
   migrateBeatPatternEnvelope,
   serializeBeatPattern,
   validateBeatPatternSchema,
@@ -49,5 +51,22 @@ describe('Phase 8 drumEngine — PR 072 pattern save, load, and duplicate', () =
     assert.equal(copy.name, 'Velvet Copy');
 
     assert.equal(deserializeBeatPattern('{bad json').valid, false);
+  });
+});
+
+describe('Phase 8 drumEngine — PR 073 per-step probability and ratchets', () => {
+  it('evaluates step probabilities deterministically and expands ratchet bursts', () => {
+    assert.equal(evaluateStepProbability(0, 0, 0), false);
+    assert.equal(evaluateStepProbability(1, 0, 0), true);
+    const r1 = evaluateStepProbability(0.5, 4, 1, 999);
+    const r2 = evaluateStepProbability(0.5, 4, 1, 999);
+    assert.equal(r1, r2);
+
+    const hits = expandStepRatchetTriggers(1.0, 0.2, 0.9, { ratchets: 4 }, 0.8);
+    assert.equal(hits.length, 4);
+    assert.equal(hits[0].timeSec, 1.0);
+    assert.equal(hits[1].timeSec, 1.05);
+    assert.equal(hits[3].timeSec, 1.15);
+    assert.ok(hits[3].velocity < hits[0].velocity);
   });
 });
