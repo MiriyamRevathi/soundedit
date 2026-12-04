@@ -1,9 +1,11 @@
 import type {
   BeatPatternEnvelope,
+  DrumHumanizeConfig,
   DrumLaneKey,
   DrumPattern,
   DrumStepMetadata,
   RatchetTriggerEvent,
+  ScheduledDrumTriggerEvent,
 } from '../types/daw';
 
 export const DRUM_LANES: { key: DrumLaneKey; label: string; color: string }[] = [
@@ -376,4 +378,80 @@ export function expandStepRatchetTriggers(
     });
   }
   return out;
+}
+
+/**
+ * Computes step start time in seconds with odd-subdivision swing delay applied.
+ */
+export function computeSwingStepTimeSec(
+  globalStep: number,
+  localStep: number,
+  stepSec: number,
+  swing: number
+): number {
+  const safeSwing = Math.max(0, Math.min(0.65, Number.isFinite(swing) ? swing : 0));
+  const offset = localStep % 2 === 1 ? safeSwing * stepSec : 0;
+  return Math.max(0, globalStep * stepSec + offset);
+}
+
+/**
+ * Schedules chronological drum trigger events across multiple bars with deterministic
+ * swing timing, seeded micro-timing humanization, velocity variance, probabilities, and ratchets.
+ */
+export function scheduleDrumPatternEvents(
+  pattern: DrumPattern,
+  bpm: number,
+  bars: number = 1,
+  humanize: DrumHumanizeConfig = { timingJitterMs: 0, velocityVariance: 0 },
+  stepMeta: Partial<Record<DrumLaneKey, Record<number, DrumStepMetadata>>> = {},
+  seed: number = 2026
+): ScheduledDrumTriggerEvent[] {
+  const safeBpm = Math.max(40, Math.min(260, Number.isFinite(bpm) ? bpm : 120));
+  const stepSec = 60 / safeBpm / 4;
+  const swing = humanize.swingOverride ?? pattern.swing;
+  const jitterSec = Math.max(0, Math.min(0.035, (humanize.timingJitterMs || 0) / 1000));
+  const velVar = Math.max(0, Math.min(0.4, humanize.velocityVariance || 0));
+
+  let state = seed >>> 0 || 1;
+  const nextUnit = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return (state / 0xffffffff) * 2 - 1;
+  };
+
+  const events: ScheduledDrumTriggerEvent[] = [];
+  for (let bar = 0; bar < Math.max(1, Math.floor(bars)); bar++) {
+    for (let step = 0; step < pattern.steps; step++) {
+      const globalStep = bar * pattern.steps + step;
+      const baseTime = computeSwingStepTimeSec(globalStep, step, stepSec, swing);
+
+      for (const lane of DRUM_LANES) {
+        const rawVel = pattern.lanes[lane.key]?.[step] ?? 0;
+        if (rawVel <= 0) continue;
+
+        const meta = stepMeta[lane.key]?.[step];
+        if (meta && !evaluateStepProbability(meta.probability, step, bar, seed + step)) {
+          continue;
+        }
+
+        const laneVol = pattern.volumes[lane.key] ?? 0.8;
+        const deltaT = jitterSec > 0 ? nextUnit() * jitterSec : 0;
+        const deltaV = velVar > 0 ? nextUnit() * velVar : 0;
+        const triggerTime = Math.max(0, baseTime + deltaT);
+        const triggerVel = Math.max(0.02, Math.min(1.2, rawVel * laneVol + deltaV));
+
+        const hits = expandStepRatchetTriggers(triggerTime, stepSec, triggerVel, meta);
+        for (const hit of hits) {
+          events.push({
+            lane: lane.key,
+            bar,
+            step,
+            timeSec: hit.timeSec,
+            velocity: hit.velocity,
+          });
+        }
+      }
+    }
+  }
+
+  return events.sort((a, b) => a.timeSec - b.timeSec);
 }
