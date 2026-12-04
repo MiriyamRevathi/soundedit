@@ -5,6 +5,7 @@ import type {
   SampleLicenseType,
   SoundLibraryCategory,
   SoundLibraryItemMetadata,
+  SoundLibrarySearchQuery,
   WaveformPeakBucket,
 } from '../types/daw';
 
@@ -277,4 +278,122 @@ export function validateLicenseForCommercialExport(
     blockedItems,
     requiredCredits: formatSampleAttributionCredits(items),
   };
+}
+
+function tokenizeSearchText(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length > 0);
+}
+
+/**
+ * Inverted token & facet search index for instant SoundForge sample library filtering.
+ */
+export class SoundLibrarySearchIndex {
+  private readonly itemsById = new Map<string, SoundLibraryItemMetadata>();
+  private readonly itemTokens = new Map<string, Set<string>>();
+  private readonly invertedIndex = new Map<string, Set<string>>();
+
+  constructor(initialItems: SoundLibraryItemMetadata[] = BUILT_IN_SOUND_LIBRARY) {
+    for (const item of initialItems) {
+      this.addOrUpdate(item);
+    }
+  }
+
+  addOrUpdate(item: SoundLibraryItemMetadata): void {
+    this.remove(item.id);
+    this.itemsById.set(item.id, item);
+
+    const tokenSet = new Set<string>([
+      ...tokenizeSearchText(item.title),
+      ...tokenizeSearchText(item.genre),
+      ...tokenizeSearchText(item.instrument),
+      ...tokenizeSearchText(item.category),
+      ...(item.musicalKey ? tokenizeSearchText(item.musicalKey) : []),
+      ...item.tags.flatMap(tokenizeSearchText),
+    ]);
+    this.itemTokens.set(item.id, tokenSet);
+
+    for (const token of tokenSet) {
+      let bucket = this.invertedIndex.get(token);
+      if (!bucket) {
+        bucket = new Set<string>();
+        this.invertedIndex.set(token, bucket);
+      }
+      bucket.add(item.id);
+    }
+  }
+
+  remove(itemId: string): boolean {
+    const existingTokens = this.itemTokens.get(itemId);
+    if (!existingTokens) return false;
+    for (const token of existingTokens) {
+      const bucket = this.invertedIndex.get(token);
+      if (bucket) {
+        bucket.delete(itemId);
+        if (bucket.size === 0) this.invertedIndex.delete(token);
+      }
+    }
+    this.itemTokens.delete(itemId);
+    return this.itemsById.delete(itemId);
+  }
+
+  search(query: SoundLibrarySearchQuery = {}): SoundLibraryItemMetadata[] {
+    const queryTokens = query.text ? tokenizeSearchText(query.text) : [];
+    const results: Array<{ item: SoundLibraryItemMetadata; score: number }> = [];
+
+    for (const item of this.itemsById.values()) {
+      if (query.category && item.category !== query.category) continue;
+      if (query.loopsOnly && !item.isLoop) continue;
+      if (query.commercialOnly && !resolveSampleAttribution(item.licenseInfo).commercialUseAllowed) {
+        continue;
+      }
+      if (typeof query.minBpm === 'number' && (item.bpm === null || item.bpm < query.minBpm)) {
+        continue;
+      }
+      if (typeof query.maxBpm === 'number' && (item.bpm === null || item.bpm > query.maxBpm)) {
+        continue;
+      }
+      if (
+        query.musicalKey &&
+        item.musicalKey?.toLowerCase() !== query.musicalKey.trim().toLowerCase()
+      ) {
+        continue;
+      }
+
+      let score = 0;
+      if (queryTokens.length > 0) {
+        const tokens = this.itemTokens.get(item.id) ?? new Set<string>();
+        let matchedAll = true;
+        for (const qt of queryTokens) {
+          let hit = tokens.has(qt);
+          if (!hit) {
+            for (const tok of tokens) {
+              if (tok.startsWith(qt)) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (!hit) {
+            matchedAll = false;
+            break;
+          }
+          score += item.title.toLowerCase().includes(qt) ? 3 : 1;
+        }
+        if (!matchedAll) continue;
+      }
+
+      results.push({ item, score });
+    }
+
+    return results
+      .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title))
+      .map((r) => r.item);
+  }
+
+  size(): number {
+    return this.itemsById.size;
+  }
 }
