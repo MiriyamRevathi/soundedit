@@ -6,7 +6,9 @@ import {
   computeWaveformPeaks,
   createSoundLibraryEntry,
   filterLibraryByCategory,
+  formatSampleAttributionCredits,
   normalizeTagList,
+  validateLicenseForCommercialExport,
 } from '../soundLibrary.ts';
 
 describe('Phase 8 soundLibrary — PR 076 sound-library metadata and tags', () => {
@@ -58,5 +60,62 @@ describe('Phase 8 soundLibrary — PR 077 waveform preview and audition queue', 
     const next = queue.advanceNext();
     assert.equal(next?.itemId, BUILT_IN_SOUND_LIBRARY[2].id);
     assert.equal(queue.getPendingQueue().length, 0);
+  });
+});
+
+describe('Phase 8 soundLibrary — PR 078 license and attribution metadata', () => {
+  it('blocks CC-BY-NC samples from commercial export and formats CC-BY credits', () => {
+    const ccByItem = createSoundLibraryEntry({
+      id: 'ext-cc-by',
+      title: 'Street Field Loop',
+      fileName: 'street.wav',
+      url: '/samples/street.wav',
+      category: 'fx',
+      genre: 'Foley',
+      instrument: 'Ambience',
+      bpm: null,
+      musicalKey: null,
+      durationSec: 6.2,
+      isLoop: true,
+      licenseInfo: {
+        license: 'cc-by-4.0',
+        author: 'A. Foley',
+        attributionRequired: true,
+        commercialUseAllowed: true,
+        sourceUrl: 'https://example.org/street',
+      },
+    });
+    const ncItem = createSoundLibraryEntry({
+      id: 'ext-nc',
+      title: 'Non-Commercial Bell',
+      fileName: 'bell.wav',
+      url: '/samples/bell.wav',
+      category: 'fx',
+      genre: 'Experimental',
+      instrument: 'Bell',
+      bpm: null,
+      musicalKey: null,
+      durationSec: 2.0,
+      isLoop: false,
+      licenseInfo: {
+        license: 'cc-by-nc-4.0',
+        author: 'B. Bell',
+        attributionRequired: true,
+        commercialUseAllowed: false,
+      },
+    });
+
+    const commercialOk = validateLicenseForCommercialExport([BUILT_IN_SOUND_LIBRARY[0], ccByItem]);
+    assert.equal(commercialOk.allowed, true);
+    assert.equal(commercialOk.blockedItems.length, 0);
+    assert.deepEqual(commercialOk.requiredCredits, [
+      'Street Field Loop by A. Foley [cc-by-4.0] (https://example.org/street)',
+    ]);
+
+    const blocked = validateLicenseForCommercialExport([ccByItem, ncItem]);
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.blockedItems.length, 1);
+    assert.equal(blocked.blockedItems[0].itemId, 'ext-nc');
+    assert.equal(formatSampleAttributionCredits([ccByItem, ncItem]).length, 2);
   });
 });

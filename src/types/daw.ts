@@ -1226,6 +1226,21 @@ export interface DrumKitPreset {
 
 export type SoundLibraryCategory = 'drums' | 'bass' | 'synth' | 'vocals' | 'fx' | 'loops';
 
+export type SampleLicenseType =
+  | 'royalty-free'
+  | 'cc0'
+  | 'cc-by-4.0'
+  | 'cc-by-nc-4.0'
+  | 'custom-commercial';
+
+export interface SampleAttributionMetadata {
+  license: SampleLicenseType;
+  author: string;
+  attributionRequired: boolean;
+  commercialUseAllowed: boolean;
+  sourceUrl?: string;
+}
+
 export interface SoundLibraryItemMetadata {
   id: string;
   title: string;
@@ -1239,6 +1254,7 @@ export interface SoundLibraryItemMetadata {
   durationSec: number;
   tags: string[];
   isLoop: boolean;
+  licenseInfo?: SampleAttributionMetadata;
 }
 
 export interface WaveformPeakBucket {
@@ -1253,5 +1269,11 @@ export interface AuditionQueueEntry {
   title: string;
   state: 'queued' | 'playing' | 'stopped' | 'completed';
   startedAtMs: number | null;
+}
+
+export interface CommercialLicenseValidationResult {
+  allowed: boolean;
+  blockedItems: Array<{ itemId: string; title: string; license: SampleLicenseType }>;
+  requiredCredits: string[];
 }
 
