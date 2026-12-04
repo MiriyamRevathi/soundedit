@@ -804,3 +804,130 @@ export function evaluateLoudnessAgainstPreset(
     warnings,
   };
 }
+
+export interface MasteringAbComparisonConfig {
+  matchBy: 'lufs' | 'rms';
+  trimDownOnly: boolean;
+  maxBoostDb: number;
+}
+
+export interface MasteringAbComparisonResult {
+  trimBypassDb: number;
+  trimProcessedDb: number;
+  trimBypassLinear: number;
+  trimProcessedLinear: number;
+  bypassLevelDb: number;
+  processedLevelDb: number;
+  loudnessDeltaDb: number;
+  peakDeltaDb: number;
+}
+
+function measureChannelsRmsDb(channels: Float32Array[]): number {
+  let sumSq = 0;
+  let count = 0;
+  for (const ch of channels) {
+    for (let i = 0; i < ch.length; i++) {
+      const s = Number.isFinite(ch[i]) ? ch[i] : 0;
+      sumSq += s * s;
+    }
+    count += ch.length;
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, count));
+  return rms <= 1e-6 ? -70 : 20 * Math.log10(rms);
+}
+
+/**
+ * Calculates level-matched monitor trims between raw (bypass) and mastered (processed) chains
+ * so A/B listening eliminates perceived loudness bias without introducing clipping.
+ */
+export function computeLevelMatchedMasteringAb(
+  rawBypass: Float32Array[],
+  processed: Float32Array[],
+  sampleRate: number = 48000,
+  config: Partial<MasteringAbComparisonConfig> = {}
+): MasteringAbComparisonResult {
+  const matchBy = config.matchBy ?? 'lufs';
+  const trimDownOnly = config.trimDownOnly ?? true;
+  const maxBoostDb = Math.max(0, Math.min(18, config.maxBoostDb ?? 12));
+
+  const bypassReport = measureIntegratedLoudness(rawBypass, sampleRate);
+  const processedReport = measureIntegratedLoudness(processed, sampleRate);
+
+  const bypassLevelDb =
+    matchBy === 'lufs' ? bypassReport.integratedLufs : measureChannelsRmsDb(rawBypass);
+  const processedLevelDb =
+    matchBy === 'lufs' ? processedReport.integratedLufs : measureChannelsRmsDb(processed);
+
+  const loudnessDeltaDb = Number((processedLevelDb - bypassLevelDb).toFixed(2));
+  const peakDeltaDb = Number((processedReport.truePeakDbtp - bypassReport.truePeakDbtp).toFixed(2));
+
+  let trimBypassDb = 0;
+  let trimProcessedDb = 0;
+
+  if (Math.abs(loudnessDeltaDb) > 0.05) {
+    if (trimDownOnly) {
+      // Attenuate whichever chain is louder so neither is boosted into clipping
+      if (loudnessDeltaDb > 0) {
+        trimProcessedDb = -loudnessDeltaDb;
+      } else {
+        trimBypassDb = loudnessDeltaDb; // negative dB attenuates bypass to processed level
+      }
+    } else {
+      // Match processed down or boost bypass up symmetrically up to maxBoostDb
+      if (loudnessDeltaDb > 0) {
+        const safeBoost = Math.min(maxBoostDb, loudnessDeltaDb, Math.max(0, -0.3 - bypassReport.truePeakDbtp));
+        trimBypassDb = Number(safeBoost.toFixed(2));
+        trimProcessedDb = Number((safeBoost - loudnessDeltaDb).toFixed(2));
+      } else {
+        trimBypassDb = loudnessDeltaDb;
+      }
+    }
+  }
+
+  return {
+    trimBypassDb,
+    trimProcessedDb,
+    trimBypassLinear: Math.pow(10, trimBypassDb / 20),
+    trimProcessedLinear: Math.pow(10, trimProcessedDb / 20),
+    bypassLevelDb,
+    processedLevelDb,
+    loudnessDeltaDb,
+    peakDeltaDb,
+  };
+}
+
+/**
+ * Stateful A/B monitor toggle returning exact compensated gain when auditioning mastered vs bypass.
+ */
+export class MasteringAbSwitcher {
+  private activeChain: 'A_PROCESSED' | 'B_BYPASS' = 'A_PROCESSED';
+  private comparison: MasteringAbComparisonResult;
+
+  constructor(comparison: MasteringAbComparisonResult) {
+    this.comparison = comparison;
+  }
+
+  getActiveChain(): 'A_PROCESSED' | 'B_BYPASS' {
+    return this.activeChain;
+  }
+
+  toggle(): 'A_PROCESSED' | 'B_BYPASS' {
+    this.activeChain = this.activeChain === 'A_PROCESSED' ? 'B_BYPASS' : 'A_PROCESSED';
+    return this.activeChain;
+  }
+
+  getMonitorGain(): { chain: 'A_PROCESSED' | 'B_BYPASS'; gainDb: number; gainLinear: number } {
+    const gainDb =
+      this.activeChain === 'A_PROCESSED'
+        ? this.comparison.trimProcessedDb
+        : this.comparison.trimBypassDb;
+    return {
+      chain: this.activeChain,
+      gainDb,
+      gainLinear:
+        this.activeChain === 'A_PROCESSED'
+          ? this.comparison.trimProcessedLinear
+          : this.comparison.trimBypassLinear,
+    };
+  }
+}
