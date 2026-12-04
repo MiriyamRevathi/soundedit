@@ -278,3 +278,51 @@ export function validateBeatPatternSchema(envelope: BeatPatternEnvelope): {
   }
   return { valid: errors.length === 0, errors };
 }
+
+/**
+ * Serializes a DrumPattern inside a versioned BeatPatternEnvelope JSON string.
+ */
+export function serializeBeatPattern(pattern: DrumPattern): string {
+  return JSON.stringify(wrapBeatPatternEnvelope(pattern), null, 2);
+}
+
+/**
+ * Loads and migrates a serialized JSON beat pattern string cleanly.
+ */
+export function deserializeBeatPattern(rawJson: string): {
+  valid: boolean;
+  envelope: BeatPatternEnvelope | null;
+  errors: string[];
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return { valid: false, envelope: null, errors: [`Invalid pattern JSON: ${(err as Error).message}`] };
+  }
+  const migrated = migrateBeatPatternEnvelope(parsed);
+  const check = validateBeatPatternSchema(migrated);
+  return { valid: check.valid, envelope: check.valid ? migrated : null, errors: check.errors };
+}
+
+/**
+ * Deep-clones a DrumPattern under a new id and unique copy name without aliasing arrays.
+ */
+export function duplicateBeatPattern(
+  source: DrumPattern,
+  newId: string,
+  newName?: string
+): DrumPattern {
+  const lanes = {} as Record<DrumLaneKey, number[]>;
+  for (const lane of ALL_DRUM_LANES) {
+    lanes[lane] = [...(source.lanes[lane] ?? new Array<number>(source.steps).fill(0))];
+  }
+  return {
+    id: newId,
+    name: newName?.trim() || `${source.name} (Copy)`,
+    steps: source.steps,
+    swing: source.swing,
+    lanes,
+    volumes: { ...source.volumes },
+  };
+}
