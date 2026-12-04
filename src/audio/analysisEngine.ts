@@ -405,3 +405,98 @@ export function remapSpectrogramColumnToDisplayRows(
   }
   return out;
 }
+
+export interface TruePeakMeasurement {
+  samplePeakLinear: number;
+  samplePeakDbfs: number;
+  truePeakLinear: number;
+  truePeakDbtp: number;
+  oversampleFactor: 4 | 8;
+  intersampleClipping: boolean;
+  maxIntersampleDeltaDb: number;
+}
+
+function lanczosKernel(x: number, lobes: number = 4): number {
+  if (Math.abs(x) < 1e-9) return 1;
+  if (Math.abs(x) >= lobes) return 0;
+  const pix = Math.PI * x;
+  return (Math.sin(pix) / pix) * (Math.sin(pix / lobes) / (pix / lobes));
+}
+
+/**
+ * Estimates ITU-R BS.1770 style inter-sample true peak (dBTP) via windowed Lanczos sinc
+ * oversampling across all channels.
+ */
+export function measureTruePeakOversampled(
+  channels: Float32Array[],
+  oversampleFactor: 4 | 8 = 4
+): TruePeakMeasurement {
+  let samplePeakLinear = 0;
+  let truePeakLinear = 0;
+
+  if (channels.length === 0) {
+    return {
+      samplePeakLinear: 0,
+      samplePeakDbfs: -100,
+      truePeakLinear: 0,
+      truePeakDbtp: -100,
+      oversampleFactor,
+      intersampleClipping: false,
+      maxIntersampleDeltaDb: 0,
+    };
+  }
+
+  const lobes = 4;
+  // Precompute polyphase tap weights for phases m = 1..oversampleFactor-1
+  const phases: Float32Array[] = [];
+  for (let m = 1; m < oversampleFactor; m++) {
+    const frac = m / oversampleFactor;
+    const taps = new Float32Array(lobes * 2);
+    let weightSum = 0;
+    for (let k = -lobes + 1; k <= lobes; k++) {
+      const w = lanczosKernel(k - frac, lobes);
+      taps[k + lobes - 1] = w;
+      weightSum += w;
+    }
+    if (weightSum > 0) {
+      for (let t = 0; t < taps.length; t++) taps[t] /= weightSum;
+    }
+    phases.push(taps);
+  }
+
+  for (const ch of channels) {
+    const n = ch.length;
+    for (let i = 0; i < n; i++) {
+      const v = Number.isFinite(ch[i]) ? ch[i] : 0;
+      const absV = Math.abs(v);
+      if (absV > samplePeakLinear) samplePeakLinear = absV;
+      if (absV > truePeakLinear) truePeakLinear = absV;
+
+      for (let p = 0; p < phases.length; p++) {
+        const taps = phases[p];
+        let acc = 0;
+        for (let k = -lobes + 1; k <= lobes; k++) {
+          const idx = i + k;
+          const sample = idx >= 0 && idx < n && Number.isFinite(ch[idx]) ? ch[idx] : 0;
+          acc += sample * taps[k + lobes - 1];
+        }
+        const absAcc = Math.abs(acc);
+        if (absAcc > truePeakLinear) truePeakLinear = absAcc;
+      }
+    }
+  }
+
+  const samplePeakDbfs = samplePeakLinear <= 1e-6 ? -100 : 20 * Math.log10(samplePeakLinear);
+  const truePeakDbtp = truePeakLinear <= 1e-6 ? -100 : 20 * Math.log10(truePeakLinear);
+  const maxIntersampleDeltaDb = Math.max(0, truePeakDbtp - samplePeakDbfs);
+
+  return {
+    samplePeakLinear,
+    samplePeakDbfs,
+    truePeakLinear,
+    truePeakDbtp,
+    oversampleFactor,
+    intersampleClipping: truePeakLinear > 1.0,
+    maxIntersampleDeltaDb,
+  };
+}

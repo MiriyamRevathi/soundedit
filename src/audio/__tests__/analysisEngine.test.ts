@@ -4,6 +4,7 @@ import {
   buildCalibratedFftWindow,
   computeCalibratedFftSpectrum,
   mapRowToFrequencyHz,
+  measureTruePeakOversampled,
   normalizeSpectrogramConfig,
   remapSpectrogramColumnToDisplayRows,
   type FftWindowType,
@@ -72,5 +73,22 @@ describe('Phase 9 analysisEngine — PR 082 spectrogram scale and frequency-rang
     }
     assert.ok(Math.abs(peakRow - 16) <= 1);
     assert.ok(cols[peakRow] > 0.85);
+  });
+});
+
+describe('Phase 9 analysisEngine — PR 083 true-peak and oversampling analysis', () => {
+  it('detects intersample overshoot above 0 dBTP on +0.9, +0.9, -0.9, -0.9 Fs/4 test signal', () => {
+    const signal = new Float32Array(128);
+    // Fs/4 wave sampled at 45-degree phase offset: amplitude 0.9 / cos(pi/4) ~ 1.27 peak between samples
+    for (let i = 0; i < signal.length; i++) {
+      signal[i] = 0.9 * Math.SQRT2 * Math.sin((Math.PI / 2) * i + Math.PI / 4);
+    }
+
+    const tp = measureTruePeakOversampled([signal], 4);
+    assert.ok(tp.samplePeakLinear <= 0.91);
+    assert.ok(tp.truePeakLinear > 1.2, `expected >1.2 intersample peak, got ${tp.truePeakLinear}`);
+    assert.equal(tp.intersampleClipping, true);
+    assert.ok(tp.truePeakDbtp > 1.5);
+    assert.ok(tp.maxIntersampleDeltaDb > 2.5);
   });
 });
