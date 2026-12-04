@@ -673,6 +673,31 @@ async function startServer() {
     });
   });
 
+  // Service health & version endpoints
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'soundforge-express-api',
+      version: '1.0.0',
+      checks: {
+        storageRootReady: fs.existsSync(PROJECTS_ROOT),
+        ffmpeg: hasFfmpeg,
+        python3: hasPython3,
+      },
+    });
+  });
+
+  app.get('/api/version', (_req, res) => {
+    res.json({
+      service: 'soundforge-express-api',
+      version: '1.0.0',
+      schemaVersion: '1.0',
+      nodeVersion: process.version,
+      ffmpeg: hasFfmpeg,
+      python3: hasPython3,
+    });
+  });
+
   // List all local projects
   app.get('/api/projects', (_req, res) => {
     try {

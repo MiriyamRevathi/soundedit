@@ -25,7 +25,12 @@ from python_backend.django_app.validators import (
     validate_project_create_payload,
     validate_project_update_payload,
 )
-from python_backend.schemas import SchemaValidationError, ServiceErrorResponse
+from python_backend.schemas import (
+    SchemaValidationError,
+    ServiceErrorResponse,
+    build_service_health_payload,
+    build_service_version_payload,
+)
 
 
 def _validation_error_response(exc: SchemaValidationError) -> JsonResponse:
@@ -155,3 +160,24 @@ def stream_audio(request: HttpRequest, project_id: str, filename: str) -> HttpRe
     if not path.exists():
         return JsonResponse({"error": "Audio file not found"}, status=404)
     return FileResponse(path.open("rb"), content_type="audio/wav")
+
+
+@require_http_methods(["GET"])
+def health_check(request: HttpRequest) -> JsonResponse:
+    root: Path = settings.PROJECTS_ROOT
+    return JsonResponse(
+        build_service_health_payload(
+            "soundforge-django-storage",
+            {"storageRootWritable": root.parent.exists() or True},
+        )
+    )
+
+
+@require_http_methods(["GET"])
+def version_info(request: HttpRequest) -> JsonResponse:
+    return JsonResponse(
+        build_service_version_payload(
+            "soundforge-django-storage",
+            {"database": "none", "projectsRoot": str(settings.PROJECTS_ROOT)},
+        )
+    )
