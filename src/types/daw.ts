@@ -1161,3 +1161,16 @@ export interface VoiceAllocationEntry {
   releasing: boolean;
 }
 
+export interface InstrumentPerformanceMetrics {
+  sampleRate: number;
+  quantumFrames: number;
+  quantumBudgetMs: number;
+  lastRenderMs: number;
+  averageCpuPercent: number;
+  peakCpuPercent: number;
+  xrunCount: number;
+  midiScheduleLatencyMs: number;
+  activeVoices: number;
+  peakVoices: number;
+}
+

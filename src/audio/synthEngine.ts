@@ -1,5 +1,6 @@
 import {
   createDefaultSynth,
+  type InstrumentPerformanceMetrics,
   type MidiControlEvent,
   type MidiControllerSnapshot,
   type MidiExpressionLane,
@@ -920,5 +921,63 @@ export class SynthVoiceAllocator {
       }
     }
     return candidate;
+  }
+}
+
+/**
+ * Monitors instrument DSP render block CPU headroom, MIDI scheduling latency,
+ * peak voice load, and buffer underrun (xrun) occurrences.
+ */
+export class InstrumentTelemetryMonitor {
+  private readonly sampleRate: number;
+  private readonly quantumFrames: number;
+  private readonly quantumBudgetMs: number;
+  private lastRenderMs = 0;
+  private emaCpuPercent = 0;
+  private peakCpuPercent = 0;
+  private xrunCount = 0;
+  private midiScheduleLatencyMs = 0;
+  private activeVoices = 0;
+  private peakVoices = 0;
+
+  constructor(sampleRate: number = 48000, quantumFrames: number = 128) {
+    this.sampleRate = Math.max(8000, Number.isFinite(sampleRate) ? sampleRate : 48000);
+    this.quantumFrames = Math.max(32, Number.isFinite(quantumFrames) ? quantumFrames : 128);
+    this.quantumBudgetMs = (this.quantumFrames / this.sampleRate) * 1000;
+  }
+
+  recordRenderQuantum(renderDurationMs: number, activeVoices: number): InstrumentPerformanceMetrics {
+    const safeRender = Math.max(0, Number.isFinite(renderDurationMs) ? renderDurationMs : 0);
+    const safeVoices = Math.max(0, Math.floor(Number.isFinite(activeVoices) ? activeVoices : 0));
+    const cpuPct = (safeRender / Math.max(1e-6, this.quantumBudgetMs)) * 100;
+
+    this.lastRenderMs = Math.round(safeRender * 1000) / 1000;
+    this.emaCpuPercent = this.emaCpuPercent === 0 ? cpuPct : this.emaCpuPercent * 0.8 + cpuPct * 0.2;
+    if (cpuPct > this.peakCpuPercent) this.peakCpuPercent = cpuPct;
+    if (safeRender > this.quantumBudgetMs) this.xrunCount++;
+    this.activeVoices = safeVoices;
+    if (safeVoices > this.peakVoices) this.peakVoices = safeVoices;
+    return this.getMetrics();
+  }
+
+  recordMidiSchedulingDelay(scheduledAtMs: number, renderedAtMs: number): number {
+    const delay = Math.max(0, renderedAtMs - scheduledAtMs);
+    this.midiScheduleLatencyMs = Math.round(delay * 100) / 100;
+    return this.midiScheduleLatencyMs;
+  }
+
+  getMetrics(): InstrumentPerformanceMetrics {
+    return {
+      sampleRate: this.sampleRate,
+      quantumFrames: this.quantumFrames,
+      quantumBudgetMs: Math.round(this.quantumBudgetMs * 1000) / 1000,
+      lastRenderMs: this.lastRenderMs,
+      averageCpuPercent: Math.round(this.emaCpuPercent * 100) / 100,
+      peakCpuPercent: Math.round(this.peakCpuPercent * 100) / 100,
+      xrunCount: this.xrunCount,
+      midiScheduleLatencyMs: this.midiScheduleLatencyMs,
+      activeVoices: this.activeVoices,
+      peakVoices: this.peakVoices,
+    };
   }
 }

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUILT_IN_SYNTH_PRESETS,
+  InstrumentTelemetryMonitor,
   MidiControllerTracker,
   SynthVoiceAllocator,
   applyVelocityRamp,
@@ -209,5 +210,23 @@ describe('Phase 7 synthEngine — PR 068 polyphony and voice-stealing policies',
     quietest.markReleasing(60);
     const stolenReleasing = quietest.allocate(76, 0.5, 400).stolen;
     assert.equal(stolenReleasing?.pitch, 60);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 069 instrument latency and CPU monitoring', () => {
+  it('tracks quantum CPU budget utilization, voice peaks, xruns, and MIDI delay', () => {
+    // 128 frames @ 48kHz = 2.667ms budget
+    const monitor = new InstrumentTelemetryMonitor(48000, 128);
+    monitor.recordRenderQuantum(1.333, 4);
+    let metrics = monitor.getMetrics();
+    assert.ok(metrics.averageCpuPercent > 45 && metrics.averageCpuPercent < 55);
+    assert.equal(metrics.xrunCount, 0);
+
+    monitor.recordRenderQuantum(3.2, 12); // Over budget -> xrun
+    monitor.recordMidiSchedulingDelay(100, 104.5);
+    metrics = monitor.getMetrics();
+    assert.equal(metrics.xrunCount, 1);
+    assert.equal(metrics.peakVoices, 12);
+    assert.equal(metrics.midiScheduleLatencyMs, 4.5);
   });
 });
