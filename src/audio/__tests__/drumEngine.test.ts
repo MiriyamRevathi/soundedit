@@ -18,6 +18,7 @@ import {
   validateDrumKitMapping,
   wrapBeatPatternEnvelope,
 } from '../drumEngine.ts';
+import { encodeFloatChannelsToWavBuffer } from '../wavEncoder.ts';
 
 describe('Phase 8 drumEngine — PR 071 beat pattern schema and versioning', () => {
   it('wraps valid patterns and migrates legacy v1 pattern payloads to current schema', () => {
@@ -110,5 +111,47 @@ describe('Phase 8 drumEngine — PR 075 kit and sample mapping editor', () => {
 
     const invalidMissingUrl = remapDrumKitLaneSample(kit, 'snare', { sourceKind: 'sample', sampleUrl: '' });
     assert.equal(validateDrumKitMapping(invalidMissingUrl).valid, false);
+  });
+});
+
+describe('Phase 8 drumEngine — PR 080 beat-maker export consistency tests', () => {
+  it('produces identical schedule events and valid RIFF WAV export bytes across round-trips', () => {
+    const sampleRate = 48000;
+    const bpm = 120;
+    const bars = 2;
+    const pattern = createDefaultDrumPatterns()[0];
+    const deserialized = deserializeBeatPattern(serializeBeatPattern(pattern));
+    assert.equal(deserialized.valid, true);
+    const rehydrated = deserialized.envelope!.pattern;
+    const humanize = { timingJitterMs: 0, velocityVariance: 0 };
+    const eventsOriginal = scheduleDrumPatternEvents(pattern, bpm, bars, humanize, {}, 1337);
+    const eventsReloaded = scheduleDrumPatternEvents(rehydrated, bpm, bars, humanize, {}, 1337);
+    assert.deepEqual(eventsReloaded, eventsOriginal);
+    assert.ok(eventsOriginal.length > 0);
+
+    const totalSec = (60 / bpm) * 4 * bars;
+    const numFrames = Math.ceil(totalSec * sampleRate);
+    const renderEventsToStereo = (events: typeof eventsOriginal) => {
+      const left = new Float32Array(numFrames);
+      const right = new Float32Array(numFrames);
+      for (const ev of events) {
+        const startFrame = Math.floor(ev.timeSec * sampleRate);
+        const pulseLen = Math.min(2400, numFrames - startFrame);
+        for (let i = 0; i < pulseLen; i++) {
+          const env = Math.exp(-i / 600) * ev.velocity * 0.35;
+          const s = Math.sin((2 * Math.PI * 110 * i) / sampleRate) * env;
+          left[startFrame + i] += s;
+          right[startFrame + i] += s;
+        }
+      }
+      return encodeFloatChannelsToWavBuffer([left, right], sampleRate, 16);
+    };
+
+    const wavA = new Uint8Array(renderEventsToStereo(eventsOriginal));
+    const wavB = new Uint8Array(renderEventsToStereo(eventsReloaded));
+    assert.deepEqual(wavA, wavB);
+    assert.equal(wavA.byteLength, 44 + numFrames * 2 * 2);
+    assert.equal(String.fromCharCode(...wavA.slice(0, 4)), 'RIFF');
+    assert.equal(String.fromCharCode(...wavA.slice(8, 12)), 'WAVE');
   });
 });
