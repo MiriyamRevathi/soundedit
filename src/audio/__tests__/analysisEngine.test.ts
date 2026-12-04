@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildCalibratedFftWindow,
   computeCalibratedFftSpectrum,
+  mapRowToFrequencyHz,
+  normalizeSpectrogramConfig,
+  remapSpectrogramColumnToDisplayRows,
   type FftWindowType,
 } from '../analysisEngine.ts';
 
@@ -31,5 +34,43 @@ describe('Phase 9 analysisEngine — PR 081 calibrated FFT windowing and normali
       );
       assert.ok(Math.abs(res.magnitudesLinear[targetBin] - 1.0) < 0.01);
     }
+  });
+});
+
+describe('Phase 9 analysisEngine — PR 082 spectrogram scale and frequency-range controls', () => {
+  it('maps linear/log/mel scales monotonically and projects peak energy within zoomed bounds', () => {
+    const sampleRate = 48000;
+    const logCfg = normalizeSpectrogramConfig({ minFreqHz: 5, maxFreqHz: 16000, scale: 'log', rowCount: 64 }, sampleRate);
+    assert.equal(logCfg.minFreqHz, 20); // log floor clamped to 20Hz
+    assert.equal(logCfg.maxFreqHz, 16000);
+
+    const fLow = mapRowToFrequencyHz(0, logCfg);
+    const fMid = mapRowToFrequencyHz(31, logCfg);
+    const fHigh = mapRowToFrequencyHz(63, logCfg);
+    assert.ok(Math.abs(fLow - 20) < 1e-6);
+    assert.ok(fMid > fLow && fMid < 2000);
+    assert.ok(Math.abs(fHigh - 16000) < 1e-3);
+
+    const melCfg = normalizeSpectrogramConfig({ minFreqHz: 0, maxFreqHz: 8000, scale: 'mel', rowCount: 32 }, sampleRate);
+    assert.ok(mapRowToFrequencyHz(16, melCfg) > mapRowToFrequencyHz(8, melCfg));
+
+    // Synthesize FFT dB column with tone around Nyquist/4 = 6000 Hz
+    const frameDb = new Float32Array(257).fill(-100);
+    frameDb[64] = -3; // 6000 Hz at exact quarter-Nyquist bin for N/2+1=257
+    const cols = remapSpectrogramColumnToDisplayRows(frameDb, sampleRate, {
+      scale: 'linear',
+      minFreqHz: 4000,
+      maxFreqHz: 8000,
+      dbFloor: -90,
+      dbCeil: 0,
+      rowCount: 33,
+    });
+    // 6000 Hz sits right at midpoint row ~16
+    let peakRow = 0;
+    for (let r = 1; r < cols.length; r++) {
+      if (cols[r] > cols[peakRow]) peakRow = r;
+    }
+    assert.ok(Math.abs(peakRow - 16) <= 1);
+    assert.ok(cols[peakRow] > 0.85);
   });
 });
