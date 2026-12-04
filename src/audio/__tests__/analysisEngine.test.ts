@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LOUDNESS_TARGET_PRESETS,
   buildCalibratedFftWindow,
   computeCalibratedFftSpectrum,
+  evaluateLoudnessAgainstPreset,
   mapRowToFrequencyHz,
   measureIntegratedLoudness,
   measureTruePeakOversampled,
@@ -119,5 +121,28 @@ describe('Phase 9 analysisEngine — PR 084 integrated loudness measurement and 
     const silentRep = measureIntegratedLoudness([new Float32Array(sampleRate)], sampleRate);
     assert.equal(silentRep.integratedLufs, -70);
     assert.ok(silentRep.label.startsWith('-inf LUFS'));
+  });
+});
+
+describe('Phase 9 analysisEngine — PR 085 loudness target presets', () => {
+  it('evaluates streaming and broadcast loudness compliance and caps trim gain at true-peak ceiling', () => {
+    assert.ok(LOUDNESS_TARGET_PRESETS.some((p) => p.id === 'spotify-streaming'));
+    assert.ok(LOUDNESS_TARGET_PRESETS.some((p) => p.id === 'ebu-r128-broadcast'));
+
+    const compliantMaster = evaluateLoudnessAgainstPreset(
+      { integratedLufs: -14.2, truePeakDbtp: -1.4, loudnessRangeLu: 6.5 },
+      'spotify-streaming'
+    );
+    assert.equal(compliantMaster.compliant, true);
+    assert.equal(compliantMaster.warnings.length, 0);
+
+    const quietPeakLimited = evaluateLoudnessAgainstPreset(
+      { integratedLufs: -20.0, truePeakDbtp: -2.0, loudnessRangeLu: 7.0 },
+      'spotify-streaming'
+    );
+    assert.equal(quietPeakLimited.compliant, false);
+    assert.equal(quietPeakLimited.lufsDeltaDb, 6);
+    assert.equal(quietPeakLimited.recommendedGainDb, 1); // capped by -1.0 - (-2.0) = +1.0 dBTP headroom
+    assert.ok(quietPeakLimited.warnings.some((w) => w.includes('brickwall limiting')));
   });
 });
