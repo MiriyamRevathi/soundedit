@@ -73,3 +73,39 @@ def test_flask_upload_size_mime_and_riff_validation():
     with pytest.raises(SchemaValidationError) as exc_hdr:
         validate_flask_audio_upload(b"MZ_NOT_A_WAV" + b"\x00" * 40, "audio/wav")
     assert exc_hdr.value.code == "INVALID_WAV_HEADER"
+
+
+def test_django_endpoint_input_validators(tmp_path: Path):
+    from python_backend.django_app.validators import (
+        parse_json_request_body,
+        resolve_safe_path,
+        sanitize_id,
+        validate_audio_filename,
+        validate_project_create_payload,
+        validate_project_update_payload,
+    )
+
+    assert sanitize_id("Demo Session 1") == "Demo_Session_1"
+    with pytest.raises(SchemaValidationError):
+        sanitize_id("_SoundLibrary")
+    with pytest.raises(SchemaValidationError):
+        sanitize_id("   ")
+
+    assert validate_audio_filename("kick_take_1.wav") == "kick_take_1.wav"
+    with pytest.raises(SchemaValidationError):
+        validate_audio_filename("payload.exe")
+
+    with pytest.raises(SchemaValidationError):
+        resolve_safe_path(tmp_path, "..", "etc", "passwd")
+
+    with pytest.raises(SchemaValidationError):
+        parse_json_request_body(b"{bad_json")
+    with pytest.raises(SchemaValidationError):
+        parse_json_request_body(b"[1, 2, 3]")
+
+    created = validate_project_create_payload(b'{"name": "Synth Mix", "bpm": 124}')
+    assert created.name == "Synth Mix"
+    assert created.bpm == 124
+
+    updated = validate_project_update_payload(b'{"tracks": [{"id": "t1", "clips": []}], "bpm": 130}')
+    assert len(updated.tracks) == 1
