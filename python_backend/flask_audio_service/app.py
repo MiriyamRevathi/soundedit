@@ -8,9 +8,22 @@ import io
 import math
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
+
+ROOT_BACKEND = Path(__file__).resolve().parents[1]
+if str(ROOT_BACKEND.parent) not in sys.path:
+    sys.path.insert(0, str(ROOT_BACKEND.parent))
+
+from python_backend.schemas import (
+    AnalyzeResponse,
+    ConvertRequest,
+    NormalizeRequest,
+    SchemaValidationError,
+    ServiceErrorResponse,
+)
 
 try:
     import numpy as np
@@ -57,14 +70,14 @@ def analyze_pcm_wav_bytes(wav_bytes: bytes) -> dict:
 
     peak_db = -100.0 if peak <= 1e-6 else 20.0 * math.log10(peak)
     rms_db = -100.0 if rms <= 1e-6 else 20.0 * math.log10(rms)
-    return {
-        "duration": round(n_frames / float(sample_rate), 4),
-        "sampleRate": sample_rate,
-        "channels": channels,
-        "peakDb": round(peak_db, 2),
-        "rmsDb": round(rms_db, 2),
-        "crestFactorDb": round(max(0.0, peak_db - rms_db), 2),
-    }
+    return AnalyzeResponse(
+        duration=round(n_frames / float(sample_rate), 4),
+        sampleRate=sample_rate,
+        channels=channels,
+        peakDb=round(peak_db, 2),
+        rmsDb=round(rms_db, 2),
+        crestFactorDb=round(max(0.0, peak_db - rms_db), 2),
+    ).to_dict()
 
 
 def normalize_pcm_wav_bytes(wav_bytes: bytes, target_db: float = -0.3) -> bytes:
@@ -131,18 +144,26 @@ def create_app():
 
     @app.route("/normalize", methods=["POST"])
     def normalize():
-        target_db = float(request.args.get("targetDb", "-0.3"))
-        out = normalize_pcm_wav_bytes(request.get_data(), target_db=target_db)
-        return send_file(io.BytesIO(out), mimetype="audio/wav", download_name="normalized.wav")
+        try:
+            req = NormalizeRequest.from_raw(request.args.get("targetDb", "-0.3"))
+            out = normalize_pcm_wav_bytes(request.get_data(), target_db=req.targetDb)
+            return send_file(io.BytesIO(out), mimetype="audio/wav", download_name="normalized.wav")
+        except SchemaValidationError as exc:
+            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field).to_dict()), 400
 
     @app.route("/convert", methods=["POST"])
     def convert():
-        fmt = request.args.get("format", "mp3").lower()
-        sr = int(request.args.get("sampleRate", "44100"))
-        ch = int(request.args.get("channels", "2"))
-        br = request.args.get("bitrate", "320k")
-        out = convert_wav_via_ffmpeg(request.get_data(), fmt, sr, ch, br)
-        return send_file(io.BytesIO(out), mimetype=f"audio/{fmt}", download_name=f"export.{fmt}")
+        try:
+            req = ConvertRequest.from_raw(
+                request.args.get("format", "mp3"),
+                request.args.get("sampleRate", "44100"),
+                request.args.get("channels", "2"),
+                request.args.get("bitrate", "320k"),
+            )
+            out = convert_wav_via_ffmpeg(request.get_data(), req.format, req.sampleRate, req.channels, req.bitrate)
+            return send_file(io.BytesIO(out), mimetype=f"audio/{req.format}", download_name=f"export.{req.format}")
+        except SchemaValidationError as exc:
+            return jsonify(ServiceErrorResponse(exc.message, exc.code, exc.field).to_dict()), 400
 
     return app
 

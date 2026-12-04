@@ -1,0 +1,51 @@
+"""Tests for SoundForge shared Python service request/response schemas (PR 091+)."""
+import sys
+from pathlib import Path
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from python_backend.schemas import (
+    AnalyzeResponse,
+    ConvertRequest,
+    NormalizeRequest,
+    ProjectCreateRequest,
+    ProjectUpdateRequest,
+    SchemaValidationError,
+    ServiceErrorResponse,
+)
+
+
+def test_shared_python_service_schemas_validate_bounds():
+    norm = NormalizeRequest.from_raw("-1.5")
+    assert norm.targetDb == -1.5
+    with pytest.raises(SchemaValidationError):
+        NormalizeRequest.from_raw("2.0")
+
+    conv = ConvertRequest.from_raw("FLAC", "48000", "2", "320k")
+    assert conv.format == "flac"
+    assert conv.sampleRate == 48000
+    with pytest.raises(SchemaValidationError):
+        ConvertRequest.from_raw("exe", 44100, 2, "320k")
+    with pytest.raises(SchemaValidationError):
+        ConvertRequest.from_raw("mp3", 999999, 2, "320k")
+
+    proj = ProjectCreateRequest.from_json({"name": "Session Alpha", "bpm": 128})
+    assert proj.name == "Session Alpha"
+    assert proj.bpm == 128
+    with pytest.raises(SchemaValidationError):
+        ProjectCreateRequest.from_json({"name": " ", "bpm": 120})
+    with pytest.raises(SchemaValidationError):
+        ProjectCreateRequest.from_json({"name": "Test", "bpm": 999})
+
+    upd = ProjectUpdateRequest.from_json({"tracks": [{"id": "t1"}], "bpm": 140})
+    assert upd.bpm == 140
+    with pytest.raises(SchemaValidationError):
+        ProjectUpdateRequest.from_json({"tracks": "not-a-list"})
+
+    resp = AnalyzeResponse(1.5, 48000, 2, -1.0, -14.0, 13.0).to_dict()
+    assert resp["schemaVersion"] == "1.0"
+    err = ServiceErrorResponse("Bad format", field="format").to_dict()
+    assert err["field"] == "format"
