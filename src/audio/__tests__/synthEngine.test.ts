@@ -13,6 +13,8 @@ import {
   evaluateMidiExpressionAtBeat,
   exportMidiNotesToSmfBytes,
   humanizeNoteVelocities,
+  midiNoteToFreq,
+  midiNoteToName,
   normalizeMidiControlEvent,
   normalizeMidiSequence,
   parseSmfBytesToMidiNotes,
@@ -228,5 +230,53 @@ describe('Phase 7 synthEngine — PR 069 instrument latency and CPU monitoring',
     assert.equal(metrics.xrunCount, 1);
     assert.equal(metrics.peakVoices, 12);
     assert.equal(metrics.midiScheduleLatencyMs, 4.5);
+  });
+});
+
+describe('Phase 7 synthEngine — PR 070 MIDI and synth regression tests', () => {
+  it('enforces exact 12-TET pitch-to-frequency tuning and full MIDI pipeline round-trip invariance', () => {
+    assert.equal(midiNoteToFreq(69), 440);
+    assert.equal(midiNoteToFreq(81), 880);
+    assert.equal(midiNoteToName(60), 'C4');
+    assert.equal(midiNoteToName(69), 'A4');
+
+    const rawNotes = [
+      { id: 'r1', pitch: 60, startBeat: 0.04, durationBeats: 0.48, velocity: 0.7 },
+      { id: 'r2', pitch: 64, startBeat: 0.52, durationBeats: 0.46, velocity: 0.85 },
+      { id: 'r3', pitch: 67, startBeat: 1.02, durationBeats: 0.99, velocity: 0.9 },
+    ];
+    const quantized = quantizeMidiNotes(rawNotes, {
+      division: '1/8',
+      strength: 1,
+      swing: 0,
+      quantizeDuration: true,
+    });
+    const smfBytes = exportMidiNotesToSmfBytes(quantized, 120, 480);
+    const decoded = parseSmfBytesToMidiNotes(smfBytes);
+    assert.equal(decoded.notes.length, 3);
+    assert.equal(decoded.notes[0].startBeat, 0);
+    assert.equal(decoded.notes[1].startBeat, 0.5);
+    assert.equal(decoded.notes[2].startBeat, 1);
+
+    // Sustain retrigger + voice allocator stress cycle
+    const cc = new MidiControllerTracker();
+    const allocator = new SynthVoiceAllocator(3, 'oldest');
+    cc.applyControlChange(64, 127);
+    for (const p of [60, 64, 67, 72]) {
+      cc.noteOn(p);
+      allocator.allocate(p, 0.8, p * 10);
+    }
+    assert.equal(allocator.getActiveVoices().length, 3);
+    assert.deepEqual(cc.noteOff(60), []);
+    // Retriggering pitch 60 while pedal down removes it from pending release queue
+    cc.noteOn(60);
+    const flush = cc.applyControlChange(64, 0);
+    assert.deepEqual(flush, []);
+
+    // Preset round-trip
+    const presetJson = serializeSynthPreset('Test Lead', BUILT_IN_SYNTH_PRESETS[0].settings, 'lead', 'lead-1');
+    const restored = deserializeSynthPreset(presetJson);
+    assert.equal(restored.valid, true);
+    assert.equal(restored.preset?.settings.cutoff, BUILT_IN_SYNTH_PRESETS[0].settings.cutoff);
   });
 });
