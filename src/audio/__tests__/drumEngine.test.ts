@@ -4,14 +4,18 @@ import { createDefaultDrumPatterns } from '../../types/daw.ts';
 import {
   BEAT_PATTERN_SCHEMA_VERSION,
   computeSwingStepTimeSec,
+  createDefaultDrumKit,
   deserializeBeatPattern,
   duplicateBeatPattern,
   evaluateStepProbability,
   expandStepRatchetTriggers,
   migrateBeatPatternEnvelope,
+  remapDrumKitLaneSample,
+  resolveChokeGroupCutLanes,
   scheduleDrumPatternEvents,
   serializeBeatPattern,
   validateBeatPatternSchema,
+  validateDrumKitMapping,
   wrapBeatPatternEnvelope,
 } from '../drumEngine.ts';
 
@@ -87,5 +91,24 @@ describe('Phase 8 drumEngine — PR 074 swing and humanization controls', () => 
     for (let i = 1; i < run1.length; i++) {
       assert.ok(run1[i].timeSec >= run1[i - 1].timeSec);
     }
+  });
+});
+
+describe('Phase 8 drumEngine — PR 075 kit and sample mapping editor', () => {
+  it('remaps pads cleanly, validates MIDI note collisions, and resolves hi-hat choke cuts', () => {
+    const kit = createDefaultDrumKit();
+    assert.equal(validateDrumKitMapping(kit).valid, true);
+    assert.deepEqual(resolveChokeGroupCutLanes(kit, 'closedHat'), ['openHat']);
+
+    const custom = remapDrumKitLaneSample(kit, 'kick', {
+      sourceKind: 'sample',
+      sampleUrl: '/audio-samples/kick-punch.wav',
+      pitchSemitones: 36, // clamps to +24
+    });
+    assert.equal(custom.pads.kick.pitchSemitones, 24);
+    assert.equal(validateDrumKitMapping(custom).valid, true);
+
+    const invalidMissingUrl = remapDrumKitLaneSample(kit, 'snare', { sourceKind: 'sample', sampleUrl: '' });
+    assert.equal(validateDrumKitMapping(invalidMissingUrl).valid, false);
   });
 });

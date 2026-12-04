@@ -1207,3 +1207,20 @@ export interface ScheduledDrumTriggerEvent {
   velocity: number;
 }
 
+export interface DrumKitPadMapping {
+  lane: DrumLaneKey;
+  label: string;
+  midiNote: number;
+  sourceKind: 'synth' | 'sample';
+  sampleUrl: string | null;
+  gainDb: number;
+  pitchSemitones: number;
+  chokeGroup: string | null;
+}
+
+export interface DrumKitPreset {
+  id: string;
+  name: string;
+  pads: Record<DrumLaneKey, DrumKitPadMapping>;
+}
+
