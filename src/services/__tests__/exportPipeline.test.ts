@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   ExportJobQueue,
   buildFfmpegTranscodeArgs,
+  createExportSidecarMetadata,
   hasValidWavHeader,
   parseFfmpegCapabilities,
+  parseWavHeaderMetadata,
   sanitizeFfmpegBitrate,
+  verifyExportedAudioIntegrity,
   type ExportJobStatus,
 } from '../exportPipeline.ts';
 import { encodeFloatChannelsToWavBuffer } from '../../audio/wavEncoder.ts';
@@ -131,5 +134,56 @@ describe('Phase 9 exportPipeline — PR 089 FFmpeg availability and format conve
     assert.ok(args.includes('256k'));
     assert.ok(args.includes('-vn'));
     assert.equal(args[args.length - 1], '/tmp/out.mp3');
+  });
+});
+
+describe('Phase 9 exportPipeline — PR 090 exported-file metadata and integrity validation', () => {
+  it('verifies valid WAV export SHA-256 and metadata while flagging truncated or mismatched payloads', async () => {
+    const sampleRate = 48000;
+    const frames = 24000; // 0.5s
+    const wavBytes = new Uint8Array(
+      encodeFloatChannelsToWavBuffer(
+        [new Float32Array(frames), new Float32Array(frames)],
+        sampleRate,
+        24
+      )
+    );
+
+    const parsed = parseWavHeaderMetadata(wavBytes);
+    assert.ok(parsed);
+    assert.equal(parsed.channels, 2);
+    assert.equal(parsed.sampleRate, 48000);
+    assert.equal(parsed.bitDepth, 24);
+    assert.equal(parsed.durationSec, 0.5);
+
+    const okReport = await verifyExportedAudioIntegrity(wavBytes, 'wav', {
+      sampleRate: 48000,
+      channels: 2,
+      bitDepth: 24,
+      minDurationSec: 0.4,
+    });
+    assert.equal(okReport.valid, true);
+    assert.equal(okReport.sha256Hex.length, 64);
+
+    const sidecar = createExportSidecarMetadata(
+      {
+        projectId: 'proj-90',
+        format: 'wav',
+        fileName: 'final_master.wav',
+        sampleRate: 48000,
+        bitDepth: 24,
+        channels: 2,
+      },
+      okReport,
+      ['Street Loop by A. Artist [cc-by-4.0]'],
+      { presetId: 'spotify-streaming', integratedLufs: -14.1, truePeakDbtp: -1.1 }
+    );
+    assert.equal(sidecar.sha256Hex, okReport.sha256Hex);
+    assert.equal(sidecar.attributionCredits.length, 1);
+
+    const truncated = wavBytes.slice(0, 100);
+    const badReport = await verifyExportedAudioIntegrity(truncated, 'wav');
+    assert.equal(badReport.valid, false);
+    assert.ok(badReport.errors.some((e) => e.includes('shorter')));
   });
 });
