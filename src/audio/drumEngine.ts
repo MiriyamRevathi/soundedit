@@ -1,6 +1,8 @@
 import type {
   BeatPatternEnvelope,
   DrumHumanizeConfig,
+  DrumKitPadMapping,
+  DrumKitPreset,
   DrumLaneKey,
   DrumPattern,
   DrumStepMetadata,
@@ -454,4 +456,115 @@ export function scheduleDrumPatternEvents(
   }
 
   return events.sort((a, b) => a.timeSec - b.timeSec);
+}
+
+const DEFAULT_MIDI_NOTES: Record<DrumLaneKey, number> = {
+  kick: 36,
+  snare: 38,
+  closedHat: 42,
+  openHat: 46,
+  clap: 39,
+  rim: 37,
+  tom: 45,
+  perc: 60,
+};
+
+/**
+ * Builds the factory DrumKitPreset mapping standard GM drum notes and hi-hat choke group.
+ */
+export function createDefaultDrumKit(
+  id: string = 'kit-soundforge-analog',
+  name: string = 'SoundForge Analog 808'
+): DrumKitPreset {
+  const pads = {} as Record<DrumLaneKey, DrumKitPadMapping>;
+  for (const lane of DRUM_LANES) {
+    pads[lane.key] = {
+      lane: lane.key,
+      label: lane.label,
+      midiNote: DEFAULT_MIDI_NOTES[lane.key],
+      sourceKind: 'synth',
+      sampleUrl: null,
+      gainDb: 0,
+      pitchSemitones: 0,
+      chokeGroup: lane.key === 'closedHat' || lane.key === 'openHat' ? 'hihat-choke' : null,
+    };
+  }
+  return { id, name, pads };
+}
+
+/**
+ * Remaps a single pad's sample assignment, gain, tuning, MIDI note, or choke group safely.
+ */
+export function remapDrumKitLaneSample(
+  kit: DrumKitPreset,
+  lane: DrumLaneKey,
+  patch: Partial<Omit<DrumKitPadMapping, 'lane'>>
+): DrumKitPreset {
+  const cur = kit.pads[lane];
+  const gainDb =
+    typeof patch.gainDb === 'number' && Number.isFinite(patch.gainDb)
+      ? Math.max(-24, Math.min(12, patch.gainDb))
+      : cur.gainDb;
+  const pitchSemitones =
+    typeof patch.pitchSemitones === 'number' && Number.isFinite(patch.pitchSemitones)
+      ? Math.max(-24, Math.min(24, patch.pitchSemitones))
+      : cur.pitchSemitones;
+  const midiNote =
+    typeof patch.midiNote === 'number' && Number.isFinite(patch.midiNote)
+      ? Math.max(0, Math.min(127, Math.round(patch.midiNote)))
+      : cur.midiNote;
+
+  return {
+    ...kit,
+    pads: {
+      ...kit.pads,
+      [lane]: {
+        ...cur,
+        ...patch,
+        gainDb,
+        pitchSemitones,
+        midiNote,
+      },
+    },
+  };
+}
+
+/**
+ * Returns lanes that must be cut off immediately when triggeredLane shares an active chokeGroup.
+ */
+export function resolveChokeGroupCutLanes(
+  kit: DrumKitPreset,
+  triggeredLane: DrumLaneKey
+): DrumLaneKey[] {
+  const choke = kit.pads[triggeredLane]?.chokeGroup;
+  if (!choke) return [];
+  return ALL_DRUM_LANES.filter(
+    (lane) => lane !== triggeredLane && kit.pads[lane]?.chokeGroup === choke
+  );
+}
+
+/**
+ * Validates drum kit pad assignments (missing sample URLs for sample pads & MIDI note collisions).
+ */
+export function validateDrumKitMapping(kit: DrumKitPreset): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const seenNotes = new Map<number, DrumLaneKey>();
+
+  for (const lane of ALL_DRUM_LANES) {
+    const pad = kit.pads[lane];
+    if (!pad) {
+      errors.push(`Missing pad mapping for "${lane}".`);
+      continue;
+    }
+    if (pad.sourceKind === 'sample' && (!pad.sampleUrl || !pad.sampleUrl.trim())) {
+      errors.push(`Pad "${lane}" uses sample mode without a sampleUrl.`);
+    }
+    const existing = seenNotes.get(pad.midiNote);
+    if (existing) {
+      errors.push(`MIDI note ${pad.midiNote} collision between "${existing}" and "${lane}".`);
+    } else {
+      seenNotes.set(pad.midiNote, lane);
+    }
+  }
+  return { valid: errors.length === 0, errors };
 }
