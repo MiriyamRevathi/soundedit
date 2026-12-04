@@ -1241,3 +1241,17 @@ export interface SoundLibraryItemMetadata {
   isLoop: boolean;
 }
 
+export interface WaveformPeakBucket {
+  min: number;
+  max: number;
+  rms: number;
+}
+
+export interface AuditionQueueEntry {
+  itemId: string;
+  url: string;
+  title: string;
+  state: 'queued' | 'playing' | 'stopped' | 'completed';
+  startedAtMs: number | null;
+}
+
