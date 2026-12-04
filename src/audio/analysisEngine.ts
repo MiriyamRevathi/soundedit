@@ -686,3 +686,121 @@ export function measureIntegratedLoudness(
   report.label = formatLoudnessSummaryLabel(report);
   return report;
 }
+
+export interface LoudnessTargetPreset {
+  id: string;
+  name: string;
+  platform: string;
+  targetLufs: number;
+  maxTruePeakDbtp: number;
+  targetLraMinLu: number;
+  targetLraMaxLu: number;
+}
+
+export interface LoudnessComplianceEvaluation {
+  preset: LoudnessTargetPreset;
+  lufsDeltaDb: number;
+  recommendedGainDb: number;
+  truePeakMarginDb: number;
+  compliant: boolean;
+  warnings: string[];
+}
+
+export const LOUDNESS_TARGET_PRESETS: LoudnessTargetPreset[] = [
+  {
+    id: 'spotify-streaming',
+    name: 'Spotify / Streaming Stereo (-14 LUFS)',
+    platform: 'Spotify',
+    targetLufs: -14.0,
+    maxTruePeakDbtp: -1.0,
+    targetLraMinLu: 3,
+    targetLraMaxLu: 11,
+  },
+  {
+    id: 'apple-music',
+    name: 'Apple Music Sound Check (-16 LUFS)',
+    platform: 'Apple Music',
+    targetLufs: -16.0,
+    maxTruePeakDbtp: -1.0,
+    targetLraMinLu: 4,
+    targetLraMaxLu: 14,
+  },
+  {
+    id: 'youtube-loudness',
+    name: 'YouTube (-14 LUFS)',
+    platform: 'YouTube',
+    targetLufs: -14.0,
+    maxTruePeakDbtp: -1.0,
+    targetLraMinLu: 3,
+    targetLraMaxLu: 12,
+  },
+  {
+    id: 'ebu-r128-broadcast',
+    name: 'EBU R128 Broadcast (-23 LUFS)',
+    platform: 'Broadcast / TV',
+    targetLufs: -23.0,
+    maxTruePeakDbtp: -1.0,
+    targetLraMinLu: 5,
+    targetLraMaxLu: 18,
+  },
+  {
+    id: 'club-cd-master',
+    name: 'Club / Electronic Loud Master (-9 LUFS)',
+    platform: 'Club / DJ',
+    targetLufs: -9.0,
+    maxTruePeakDbtp: -0.3,
+    targetLraMinLu: 2,
+    targetLraMaxLu: 8,
+  },
+];
+
+export function getLoudnessPresetById(id: string): LoudnessTargetPreset {
+  return LOUDNESS_TARGET_PRESETS.find((p) => p.id === id) ?? LOUDNESS_TARGET_PRESETS[0];
+}
+
+/**
+ * Evaluates a measured loudness report against a delivery preset, returning safe trim gain
+ * and compliance warnings when true-peak ceiling or dynamic range falls outside bounds.
+ */
+export function evaluateLoudnessAgainstPreset(
+  report: Pick<LoudnessMeasurementReport, 'integratedLufs' | 'truePeakDbtp' | 'loudnessRangeLu'>,
+  presetOrId: LoudnessTargetPreset | string
+): LoudnessComplianceEvaluation {
+  const preset = typeof presetOrId === 'string' ? getLoudnessPresetById(presetOrId) : presetOrId;
+  const lufsDeltaDb = Number((preset.targetLufs - report.integratedLufs).toFixed(2));
+  const truePeakMarginDb = Number((preset.maxTruePeakDbtp - report.truePeakDbtp).toFixed(2));
+  const warnings: string[] = [];
+
+  if (report.truePeakDbtp > preset.maxTruePeakDbtp) {
+    warnings.push(
+      `True peak ${report.truePeakDbtp.toFixed(1)} dBTP exceeds ${preset.platform} limit (${preset.maxTruePeakDbtp.toFixed(1)} dBTP).`
+    );
+  }
+  if (lufsDeltaDb > 0 && report.truePeakDbtp + lufsDeltaDb > preset.maxTruePeakDbtp) {
+    warnings.push(
+      `Applying +${lufsDeltaDb.toFixed(1)} dB normalization requires brickwall limiting at ${preset.maxTruePeakDbtp.toFixed(1)} dBTP.`
+    );
+  }
+  if (Math.abs(lufsDeltaDb) > 1.5) {
+    warnings.push(
+      `Integrated loudness differs from target (${preset.targetLufs} LUFS) by ${lufsDeltaDb > 0 ? '+' : ''}${lufsDeltaDb.toFixed(1)} LU.`
+    );
+  }
+  if (report.loudnessRangeLu > preset.targetLraMaxLu) {
+    warnings.push(
+      `Loudness range (${report.loudnessRangeLu.toFixed(1)} LU) exceeds ${preset.platform} ceiling (${preset.targetLraMaxLu} LU).`
+    );
+  }
+
+  const maxLinearSafeGainDb = preset.maxTruePeakDbtp - report.truePeakDbtp;
+  const recommendedGainDb = Number(Math.min(lufsDeltaDb, maxLinearSafeGainDb).toFixed(2));
+
+  return {
+    preset,
+    lufsDeltaDb,
+    recommendedGainDb,
+    truePeakMarginDb,
+    compliant: Math.abs(lufsDeltaDb) <= 1.0 && report.truePeakDbtp <= preset.maxTruePeakDbtp,
+    warnings,
+  };
+}
