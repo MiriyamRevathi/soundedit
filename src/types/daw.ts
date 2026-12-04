@@ -1224,3 +1224,20 @@ export interface DrumKitPreset {
   pads: Record<DrumLaneKey, DrumKitPadMapping>;
 }
 
+export type SoundLibraryCategory = 'drums' | 'bass' | 'synth' | 'vocals' | 'fx' | 'loops';
+
+export interface SoundLibraryItemMetadata {
+  id: string;
+  title: string;
+  fileName: string;
+  url: string;
+  category: SoundLibraryCategory;
+  genre: string;
+  instrument: string;
+  bpm: number | null;
+  musicalKey: string | null;
+  durationSec: number;
+  tags: string[];
+  isLoop: boolean;
+}
+
