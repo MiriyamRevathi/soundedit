@@ -1187,3 +1187,9 @@ export interface BeatPatternEnvelope {
   updatedAt: string;
 }
 
+export interface RatchetTriggerEvent {
+  timeSec: number;
+  velocity: number;
+  subIndex: number;
+}
+
