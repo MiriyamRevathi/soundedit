@@ -500,3 +500,189 @@ export function measureTruePeakOversampled(
     maxIntersampleDeltaDb,
   };
 }
+
+export interface LoudnessMeasurementReport {
+  integratedLufs: number;
+  momentaryMaxLufs: number;
+  shortTermMaxLufs: number;
+  loudnessRangeLu: number;
+  truePeakDbtp: number;
+  gatedBlockCount: number;
+  label: string;
+}
+
+function applyBiquadDirectForm1(
+  input: Float32Array,
+  b0: number,
+  b1: number,
+  b2: number,
+  a1: number,
+  a2: number
+): Float32Array {
+  const out = new Float32Array(input.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < input.length; i++) {
+    const x0 = Number.isFinite(input[i]) ? input[i] : 0;
+    const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    out[i] = y0;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+  }
+  return out;
+}
+
+/**
+ * Applies two-stage ITU-R BS.1770 K-weighting biquad filters for a given sample rate.
+ */
+export function applyBs1770KWeighting(samples: Float32Array, sampleRate: number): Float32Array {
+  const fs = Math.max(8000, sampleRate);
+  // Stage 1: high-frequency head-related shelf (~+4dB above 1682Hz)
+  const db = 3.999843853973347;
+  const f0Shelf = 1681.974450955533;
+  const Qs = 0.7071752369554196;
+  const K = Math.tan((Math.PI * f0Shelf) / fs);
+  const Vh = Math.pow(10, db / 20);
+  const Vb = Math.pow(Vh, 0.4996667741545416);
+  const a0S = 1 + K / Qs + K * K;
+  const b0S = (Vh + (Vb * K) / Qs + K * K) / a0S;
+  const b1S = (2 * (K * K - Vh)) / a0S;
+  const b2S = (Vh - (Vb * K) / Qs + K * K) / a0S;
+  const a1S = (2 * (K * K - 1)) / a0S;
+  const a2S = (1 - K / Qs + K * K) / a0S;
+  const stage1 = applyBiquadDirectForm1(samples, b0S, b1S, b2S, a1S, a2S);
+
+  // Stage 2: RLB high-pass (~38.1 Hz, Q = 0.5003)
+  const f0Hp = 38.13547087602444;
+  const Qhp = 0.5003270373238773;
+  const Khp = Math.tan((Math.PI * f0Hp) / fs);
+  const a0Hp = 1 + Khp / Qhp + Khp * Khp;
+  const b0Hp = 1 / a0Hp;
+  const b1Hp = -2 / a0Hp;
+  const b2Hp = 1 / a0Hp;
+  const a1Hp = (2 * (Khp * Khp - 1)) / a0Hp;
+  const a2Hp = (1 - Khp / Qhp + Khp * Khp) / a0Hp;
+  return applyBiquadDirectForm1(stage1, b0Hp, b1Hp, b2Hp, a1Hp, a2Hp);
+}
+
+/**
+ * Formats an engineer-readable loudness compliance label with integrated LUFS, LRA, and true peak.
+ */
+export function formatLoudnessSummaryLabel(report: {
+  integratedLufs: number;
+  loudnessRangeLu: number;
+  truePeakDbtp: number;
+}): string {
+  const lufsStr = report.integratedLufs <= -69.5 ? '-inf LUFS' : `${report.integratedLufs.toFixed(1)} LUFS`;
+  const tpStr = `${report.truePeakDbtp.toFixed(1)} dBTP`;
+  return `${lufsStr} Integrated | ${report.loudnessRangeLu.toFixed(1)} LU LRA | ${tpStr} Peak`;
+}
+
+/**
+ * Computes ITU-R BS.1770-4 gated integrated loudness (LUFS), momentary/short-term peaks, and LRA.
+ */
+export function measureIntegratedLoudness(
+  channels: Float32Array[],
+  sampleRate: number = 48000
+): LoudnessMeasurementReport {
+  const tp = measureTruePeakOversampled(channels, 4);
+  const numFrames = channels[0]?.length ?? 0;
+  if (channels.length === 0 || numFrames === 0) {
+    const empty = {
+      integratedLufs: -70,
+      momentaryMaxLufs: -70,
+      shortTermMaxLufs: -70,
+      loudnessRangeLu: 0,
+      truePeakDbtp: tp.truePeakDbtp,
+      gatedBlockCount: 0,
+      label: '',
+    };
+    empty.label = formatLoudnessSummaryLabel(empty);
+    return empty;
+  }
+
+  const weighted = channels.map((ch) => applyBs1770KWeighting(ch, sampleRate));
+  const blockSamples = Math.max(1, Math.min(numFrames, Math.round(0.4 * sampleRate)));
+  const hopSamples = Math.max(1, Math.round(0.1 * sampleRate));
+  const blockMeans: number[] = [];
+
+  for (let start = 0; start + blockSamples <= numFrames || blockMeans.length === 0; start += hopSamples) {
+    const end = Math.min(numFrames, start + blockSamples);
+    const len = Math.max(1, end - start);
+    let powerSum = 0;
+    for (const ch of weighted) {
+      let sq = 0;
+      for (let i = start; i < end; i++) sq += ch[i] * ch[i];
+      powerSum += sq / len;
+    }
+    blockMeans.push(powerSum);
+    if (end >= numFrames) break;
+  }
+
+  const toLufs = (p: number) => (p <= 1e-10 ? -70 : Math.max(-70, -0.691 + 10 * Math.log10(p)));
+  const blockLufs = blockMeans.map(toLufs);
+  const momentaryMaxLufs = Math.max(...blockLufs);
+
+  // Short-term 3s rolling window (30 x 100ms hops)
+  const stWin = Math.min(blockMeans.length, 30);
+  let shortTermMaxLufs = -70;
+  for (let i = 0; i <= blockMeans.length - stWin; i++) {
+    let avg = 0;
+    for (let k = 0; k < stWin; k++) avg += blockMeans[i + k];
+    const l = toLufs(avg / stWin);
+    if (l > shortTermMaxLufs) shortTermMaxLufs = l;
+  }
+
+  // Absolute gate (-70 LUFS) then relative gate (-10 LU)
+  const absIndices: number[] = [];
+  for (let i = 0; i < blockMeans.length; i++) {
+    if (blockLufs[i] > -70) absIndices.push(i);
+  }
+  if (absIndices.length === 0) {
+    const silent = {
+      integratedLufs: -70,
+      momentaryMaxLufs,
+      shortTermMaxLufs,
+      loudnessRangeLu: 0,
+      truePeakDbtp: tp.truePeakDbtp,
+      gatedBlockCount: 0,
+      label: '',
+    };
+    silent.label = formatLoudnessSummaryLabel(silent);
+    return silent;
+  }
+
+  const absMean = absIndices.reduce((acc, idx) => acc + blockMeans[idx], 0) / absIndices.length;
+  const relThresholdLufs = toLufs(absMean) - 10;
+  const gatedPowers = absIndices
+    .filter((idx) => blockLufs[idx] > relThresholdLufs)
+    .map((idx) => blockMeans[idx]);
+
+  const integratedLufs =
+    gatedPowers.length > 0
+      ? toLufs(gatedPowers.reduce((a, b) => a + b, 0) / gatedPowers.length)
+      : -70;
+
+  // Approximate LRA (10th to 95th percentile of > -70 & > (L_abs - 20) gated blocks)
+  const lraThreshold = toLufs(absMean) - 20;
+  const lraBlocks = blockLufs.filter((l) => l > -70 && l > lraThreshold).sort((a, b) => a - b);
+  let loudnessRangeLu = 0;
+  if (lraBlocks.length >= 2) {
+    const p10 = lraBlocks[Math.floor((lraBlocks.length - 1) * 0.1)];
+    const p95 = lraBlocks[Math.floor((lraBlocks.length - 1) * 0.95)];
+    loudnessRangeLu = Math.max(0, p95 - p10);
+  }
+
+  const report: LoudnessMeasurementReport = {
+    integratedLufs,
+    momentaryMaxLufs,
+    shortTermMaxLufs,
+    loudnessRangeLu,
+    truePeakDbtp: tp.truePeakDbtp,
+    gatedBlockCount: gatedPowers.length,
+    label: '',
+  };
+  report.label = formatLoudnessSummaryLabel(report);
+  return report;
+}
