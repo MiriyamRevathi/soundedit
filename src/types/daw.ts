@@ -1277,3 +1277,13 @@ export interface CommercialLicenseValidationResult {
   requiredCredits: string[];
 }
 
+export interface SoundLibrarySearchQuery {
+  text?: string;
+  category?: SoundLibraryCategory;
+  minBpm?: number;
+  maxBpm?: number;
+  musicalKey?: string;
+  loopsOnly?: boolean;
+  commercialOnly?: boolean;
+}
+

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BUILT_IN_SOUND_LIBRARY,
   SoundAuditionQueue,
+  SoundLibrarySearchIndex,
   computeWaveformPeaks,
   createSoundLibraryEntry,
   filterLibraryByCategory,
@@ -117,5 +118,49 @@ describe('Phase 8 soundLibrary — PR 078 license and attribution metadata', () 
     assert.equal(blocked.blockedItems.length, 1);
     assert.equal(blocked.blockedItems[0].itemId, 'ext-nc');
     assert.equal(formatSampleAttributionCredits([ccByItem, ncItem]).length, 2);
+  });
+});
+
+describe('Phase 8 soundLibrary — PR 079 library search indexing', () => {
+  it('filters catalog entries by prefix text, BPM range, musical key, and commercial license', () => {
+    const index = new SoundLibrarySearchIndex(BUILT_IN_SOUND_LIBRARY);
+    const nonCommercialLoop = createSoundLibraryEntry({
+      id: 'nc-loop-122',
+      title: 'Private Glass Hats',
+      fileName: 'private_hats.wav',
+      url: '/samples/private_hats.wav',
+      category: 'drums',
+      genre: 'Minimal',
+      instrument: 'Hi-Hat',
+      bpm: 122,
+      musicalKey: null,
+      durationSec: 4,
+      tags: ['crisp', 'minimal'],
+      isLoop: true,
+      licenseInfo: {
+        license: 'cc-by-nc-4.0',
+        author: 'C. Creator',
+        attributionRequired: true,
+        commercialUseAllowed: false,
+      },
+    });
+    index.addOrUpdate(nonCommercialLoop);
+    assert.equal(index.size(), 4);
+
+    assert.deepEqual(
+      index.search({ text: 'reese' }).map((i) => i.id),
+      ['lib-sub-bass-fm']
+    );
+    assert.deepEqual(
+      index.search({ minBpm: 120, maxBpm: 123, commercialOnly: true }).map((i) => i.id),
+      ['lib-velvet-loop-120']
+    );
+    assert.deepEqual(
+      index.search({ musicalKey: 'a minor', loopsOnly: true }).map((i) => i.id),
+      ['lib-glass-pad-am']
+    );
+
+    assert.equal(index.remove('nc-loop-122'), true);
+    assert.equal(index.size(), 3);
   });
 });
