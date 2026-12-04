@@ -53,5 +53,20 @@ python3 python_backend/flask_audio_service/app.py
 python3 python_backend/django_app/manage.py runserver 0.0.0.0:8000
 
 # Run automated pytest verification suite
-pytest python_backend/tests/test_audio_engine.py -v
+pytest python_backend/tests/ -v
 ```
+
+## Testing & Verification Suite
+
+- **Node unit & integration tests**: `npm test`
+- **TypeScript typecheck**: `npm run lint`
+- **Production Vite bundle**: `npm run build`
+- **Playwright critical-path E2E tests**: `npm run test:e2e`
+- **Python schema, security & cross-runtime DSP parity tests**: `pytest -v python_backend/tests/`
+
+## Documentation & Release Notes
+
+- [SoundForge v1.0.0 User Guide](docs/USER_GUIDE.md)
+- [Changelog](CHANGELOG.md)
+- Service health & version endpoints: `/api/health` and `/api/version` (Express & Django), `/health` and `/version` (Flask)
+
