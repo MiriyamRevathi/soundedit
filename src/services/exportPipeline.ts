@@ -277,3 +277,185 @@ export function buildFfmpegTranscodeArgs(options: {
   args.push(options.outputPath);
   return args;
 }
+
+export interface ParsedWavMetadata {
+  audioFormat: number;
+  channels: number;
+  sampleRate: number;
+  byteRate: number;
+  blockAlign: number;
+  bitDepth: number;
+  dataBytes: number;
+  durationSec: number;
+}
+
+export interface ExportIntegrityReport {
+  valid: boolean;
+  format: ExportAudioFormat;
+  byteLength: number;
+  headerValid: boolean;
+  wavMetadata: ParsedWavMetadata | null;
+  sha256Hex: string;
+  errors: string[];
+}
+
+export interface ExportSidecarMetadata {
+  schemaVersion: 1;
+  projectId: string;
+  fileName: string;
+  format: ExportAudioFormat;
+  createdAt: string;
+  sha256Hex: string;
+  byteLength: number;
+  sampleRate: number;
+  channels: number;
+  bitDepth: number;
+  durationSec: number;
+  loudnessPresetId?: string;
+  integratedLufs?: number;
+  truePeakDbtp?: number;
+  attributionCredits: string[];
+}
+
+/**
+ * Parses standard 44-byte RIFF/WAVE header fields cleanly without executing untrusted audio frames.
+ */
+export function parseWavHeaderMetadata(bytes: Uint8Array): ParsedWavMetadata | null {
+  if (!hasValidWavHeader(bytes)) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  const audioFormat = view.getUint16(20, true);
+  const channels = view.getUint16(22, true);
+  const sampleRate = view.getUint32(24, true);
+  const byteRate = view.getUint32(28, true);
+  const blockAlign = view.getUint16(32, true);
+  const bitDepth = view.getUint16(34, true);
+  const dataTag =
+    String.fromCharCode(bytes[36], bytes[37], bytes[38], bytes[39]);
+  if (dataTag !== 'data') return null;
+
+  const dataBytes = view.getUint32(40, true);
+  if (byteRate <= 0 || channels <= 0 || sampleRate <= 0) return null;
+
+  return {
+    audioFormat,
+    channels,
+    sampleRate,
+    byteRate,
+    blockAlign,
+    bitDepth,
+    dataBytes,
+    durationSec: Number((dataBytes / byteRate).toFixed(4)),
+  };
+}
+
+/**
+ * Computes SHA-256 hex digest over binary export bytes using WebCrypto (works in Node 22+ and browsers).
+ */
+export async function computeExportSha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Validates exported container headers, duration/sample-rate/channel expectations, and SHA-256 integrity.
+ */
+export async function verifyExportedAudioIntegrity(
+  bytes: Uint8Array,
+  format: ExportAudioFormat,
+  expected: Partial<{ sampleRate: number; channels: number; bitDepth: number; minDurationSec: number }> = {}
+): Promise<ExportIntegrityReport> {
+  const errors: string[] = [];
+  const sha256Hex = await computeExportSha256Hex(bytes);
+
+  if (bytes.byteLength < 44) {
+    errors.push('Export payload is truncated (< 44 bytes).');
+    return {
+      valid: false,
+      format,
+      byteLength: bytes.byteLength,
+      headerValid: false,
+      wavMetadata: null,
+      sha256Hex,
+      errors,
+    };
+  }
+
+  let headerValid = true;
+  let wavMetadata: ParsedWavMetadata | null = null;
+
+  if (format === 'wav') {
+    wavMetadata = parseWavHeaderMetadata(bytes);
+    if (!wavMetadata) {
+      headerValid = false;
+      errors.push('Invalid RIFF/WAVE header.');
+    } else {
+      if (bytes.byteLength < 44 + wavMetadata.dataBytes) {
+        headerValid = false;
+        errors.push('WAV payload shorter than declared data chunk size.');
+      }
+      if (expected.sampleRate && wavMetadata.sampleRate !== expected.sampleRate) {
+        errors.push(`Sample rate mismatch: expected ${expected.sampleRate}, got ${wavMetadata.sampleRate}.`);
+      }
+      if (expected.channels && wavMetadata.channels !== expected.channels) {
+        errors.push(`Channel count mismatch: expected ${expected.channels}, got ${wavMetadata.channels}.`);
+      }
+      if (expected.bitDepth && wavMetadata.bitDepth !== expected.bitDepth) {
+        errors.push(`Bit depth mismatch: expected ${expected.bitDepth}, got ${wavMetadata.bitDepth}.`);
+      }
+      if (expected.minDurationSec && wavMetadata.durationSec < expected.minDurationSec) {
+        errors.push(`Duration shorter than minimum ${expected.minDurationSec}s.`);
+      }
+    }
+  } else if (format === 'flac') {
+    headerValid =
+      bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43; // fLaC
+    if (!headerValid) errors.push('Missing fLaC stream header.');
+  } else if (format === 'ogg') {
+    headerValid =
+      bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53; // OggS
+    if (!headerValid) errors.push('Missing OggS container header.');
+  }
+
+  return {
+    valid: headerValid && errors.length === 0,
+    format,
+    byteLength: bytes.byteLength,
+    headerValid,
+    wavMetadata,
+    sha256Hex,
+    errors,
+  };
+}
+
+/**
+ * Generates an immutable `.export-meta.json` sidecar record with SHA-256 digest and attribution credits.
+ */
+export function createExportSidecarMetadata(
+  request: ExportJobRequest,
+  integrity: ExportIntegrityReport,
+  attributionCredits: string[] = [],
+  loudness?: { presetId?: string; integratedLufs?: number; truePeakDbtp?: number }
+): ExportSidecarMetadata {
+  return {
+    schemaVersion: 1,
+    projectId: request.projectId,
+    fileName: request.fileName,
+    format: request.format,
+    createdAt: new Date().toISOString(),
+    sha256Hex: integrity.sha256Hex,
+    byteLength: integrity.byteLength,
+    sampleRate: integrity.wavMetadata?.sampleRate ?? request.sampleRate,
+    channels: integrity.wavMetadata?.channels ?? request.channels,
+    bitDepth: integrity.wavMetadata?.bitDepth ?? request.bitDepth,
+    durationSec: integrity.wavMetadata?.durationSec ?? 0,
+    ...(loudness?.presetId ? { loudnessPresetId: loudness.presetId } : {}),
+    ...(typeof loudness?.integratedLufs === 'number' ? { integratedLufs: loudness.integratedLufs } : {}),
+    ...(typeof loudness?.truePeakDbtp === 'number' ? { truePeakDbtp: loudness.truePeakDbtp } : {}),
+    attributionCredits: [...attributionCredits],
+  };
+}
