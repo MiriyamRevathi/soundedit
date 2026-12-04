@@ -2,8 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LOUDNESS_TARGET_PRESETS,
+  MasteringAbSwitcher,
   buildCalibratedFftWindow,
   computeCalibratedFftSpectrum,
+  computeLevelMatchedMasteringAb,
   evaluateLoudnessAgainstPreset,
   mapRowToFrequencyHz,
   measureIntegratedLoudness,
@@ -144,5 +146,34 @@ describe('Phase 9 analysisEngine — PR 085 loudness target presets', () => {
     assert.equal(quietPeakLimited.lufsDeltaDb, 6);
     assert.equal(quietPeakLimited.recommendedGainDb, 1); // capped by -1.0 - (-2.0) = +1.0 dBTP headroom
     assert.ok(quietPeakLimited.warnings.some((w) => w.includes('brickwall limiting')));
+  });
+});
+
+describe('Phase 9 analysisEngine — PR 086 mastering A/B level-matched comparison', () => {
+  it('attenuates louder mastered chain accurately to eliminate loudness bias when toggling A/B', () => {
+    const sampleRate = 48000;
+    const len = sampleRate; // 1s
+    const raw = new Float32Array(len);
+    const mastered = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const base = Math.sin((2 * Math.PI * 1000 * i) / sampleRate);
+      raw[i] = 0.25 * base; // ~6 dB quieter
+      mastered[i] = 0.5 * base;
+    }
+
+    const ab = computeLevelMatchedMasteringAb([raw], [mastered], sampleRate, {
+      matchBy: 'rms',
+      trimDownOnly: true,
+    });
+    assert.ok(Math.abs(ab.loudnessDeltaDb - 6.02) < 0.05);
+    assert.equal(ab.trimBypassDb, 0);
+    assert.ok(Math.abs(ab.trimProcessedDb + 6.02) < 0.05);
+    assert.ok(Math.abs(ab.trimProcessedLinear - 0.5) < 0.01);
+
+    const switcher = new MasteringAbSwitcher(ab);
+    assert.equal(switcher.getMonitorGain().chain, 'A_PROCESSED');
+    assert.ok(Math.abs(switcher.getMonitorGain().gainLinear - 0.5) < 0.01);
+    assert.equal(switcher.toggle(), 'B_BYPASS');
+    assert.equal(switcher.getMonitorGain().gainLinear, 1);
   });
 });
