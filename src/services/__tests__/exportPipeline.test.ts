@@ -1,6 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ExportJobQueue, type ExportJobStatus } from '../exportPipeline.ts';
+import {
+  ExportJobQueue,
+  buildFfmpegTranscodeArgs,
+  hasValidWavHeader,
+  parseFfmpegCapabilities,
+  sanitizeFfmpegBitrate,
+  type ExportJobStatus,
+} from '../exportPipeline.ts';
 import { encodeFloatChannelsToWavBuffer } from '../../audio/wavEncoder.ts';
 
 describe('Phase 9 exportPipeline — PR 087 export job queue and progress reporting', () => {
@@ -87,5 +94,42 @@ describe('Phase 9 wavEncoder — PR 088 WAV bit-depth and dither options', () =>
     }
     assert.equal(nonZeroNone, 0);
     assert.ok(nonZeroTpdf > 100);
+  });
+});
+
+describe('Phase 9 exportPipeline — PR 089 FFmpeg availability and format conversion hardening', () => {
+  it('parses FFmpeg availability/codecs, validates RIFF/WAVE header bytes, and builds safe transcode argv', () => {
+    const missing = parseFfmpegCapabilities(null);
+    assert.equal(missing.available, false);
+    assert.deepEqual(missing.supportedFormats, ['wav']);
+
+    const ready = parseFfmpegCapabilities(
+      'ffmpeg version 7.0.1-static',
+      'libmp3lame\nflac\nlibvorbis'
+    );
+    assert.equal(ready.available, true);
+    assert.equal(ready.version, '7.0.1-static');
+    assert.deepEqual(ready.supportedFormats, ['wav', 'mp3', 'flac', 'ogg']);
+
+    assert.equal(sanitizeFfmpegBitrate('evil;rm'), '320k');
+    assert.equal(sanitizeFfmpegBitrate('192k'), '192k');
+
+    const bogusWav = new Uint8Array(64).fill(0x41);
+    assert.equal(hasValidWavHeader(bogusWav), false);
+    const validWav = new Uint8Array(encodeFloatChannelsToWavBuffer([new Float32Array(32)], 44100, 16));
+    assert.equal(hasValidWavHeader(validWav), true);
+
+    const args = buildFfmpegTranscodeArgs({
+      inputWavPath: '/tmp/in.wav',
+      outputPath: '/tmp/out.mp3',
+      format: 'mp3',
+      sampleRate: 48000,
+      channels: 2,
+      bitrate: '256k',
+    });
+    assert.ok(args.includes('libmp3lame'));
+    assert.ok(args.includes('256k'));
+    assert.ok(args.includes('-vn'));
+    assert.equal(args[args.length - 1], '/tmp/out.mp3');
   });
 });

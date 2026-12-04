@@ -31,6 +31,12 @@ import {
   verifyProjectPortability,
 } from './src/services/projectStorageFs';
 
+import {
+  buildFfmpegTranscodeArgs,
+  hasValidWavHeader,
+  sanitizeFfmpegBitrate,
+} from './src/services/exportPipeline';
+
 const execFileAsync = promisify(execFile);
 
 const ROOT_DIR = process.cwd();
@@ -1153,7 +1159,7 @@ async function startServer() {
         const safeBase = sanitizeFilename(baseNameRaw || 'mixdown');
         const sampleRate = Math.max(8000, Math.min(192000, Number(req.query.sampleRate) || 44100));
         const channels = Number(req.query.channels) === 1 ? 1 : 2;
-        const bitrate = String(req.query.bitrate || '320k').replace(/[^0-9k]/g, '') || '320k';
+        const bitrate = sanitizeFfmpegBitrate(req.query.bitrate as string | undefined);
 
         if (!['wav', 'mp3', 'flac', 'ogg'].includes(format)) {
           res.status(400).json({ error: `Unsupported export format: ${format}` });
@@ -1163,8 +1169,8 @@ async function startServer() {
         const exportsDir = resolveSafePath(PROJECTS_ROOT, id, 'exports');
         ensureDir(exportsDir);
         const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
-        if (bodyBuf.length < 44) {
-          res.status(400).json({ error: 'Invalid rendered WAV payload' });
+        if (!hasValidWavHeader(bodyBuf)) {
+          res.status(400).json({ error: 'Invalid rendered WAV payload (missing RIFF/WAVE header)' });
           return;
         }
 
@@ -1174,22 +1180,22 @@ async function startServer() {
         if (format === 'wav') {
           fs.writeFileSync(outPath, bodyBuf);
         } else {
-          if (!hasFfmpeg) {
+          const ffmpegReady = hasFfmpeg || (await detectBinary('ffmpeg'));
+          if (!ffmpegReady) {
             res.status(501).json({ error: `FFmpeg is required on the host to encode ${format.toUpperCase()}` });
             return;
           }
           const tmpWav = resolveSafePath(exportsDir, `.tmp_${Date.now()}.wav`);
           fs.writeFileSync(tmpWav, bodyBuf);
           try {
-            const ffArgs = ['-y', '-i', tmpWav, '-ar', String(sampleRate), '-ac', String(channels)];
-            if (format === 'mp3') {
-              ffArgs.push('-c:a', 'libmp3lame', '-b:a', bitrate);
-            } else if (format === 'ogg') {
-              ffArgs.push('-c:a', 'libvorbis', '-b:a', bitrate);
-            } else if (format === 'flac') {
-              ffArgs.push('-c:a', 'flac');
-            }
-            ffArgs.push(outPath);
+            const ffArgs = buildFfmpegTranscodeArgs({
+              inputWavPath: tmpWav,
+              outputPath: outPath,
+              format: format as 'mp3' | 'flac' | 'ogg',
+              sampleRate,
+              channels,
+              bitrate,
+            });
             await execFileAsync('ffmpeg', ffArgs, { timeout: 60000 });
           } finally {
             if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav);
