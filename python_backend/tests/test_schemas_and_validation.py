@@ -109,3 +109,24 @@ def test_django_endpoint_input_validators(tmp_path: Path):
 
     updated = validate_project_update_payload(b'{"tracks": [{"id": "t1", "clips": []}], "bpm": 130}')
     assert len(updated.tracks) == 1
+
+
+def test_service_health_and_version_payloads():
+    from python_backend.schemas import (
+        APP_VERSION,
+        build_service_health_payload,
+        build_service_version_payload,
+    )
+
+    healthy = build_service_health_payload("soundforge-flask-audio", {"ffmpeg": True, "numpy": True})
+    assert healthy["status"] == "ok"
+    assert healthy["version"] == APP_VERSION
+    assert healthy["database"] == "none"
+
+    degraded = build_service_health_payload("soundforge-flask-audio", {"ffmpeg": False, "numpy": True})
+    assert degraded["status"] == "degraded"
+
+    ver = build_service_version_payload("soundforge-django-storage", {"database": "none"})
+    assert ver["service"] == "soundforge-django-storage"
+    assert ver["version"] == APP_VERSION
+    assert "pythonVersion" in ver

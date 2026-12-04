@@ -3,10 +3,13 @@ Shared typed request and response schemas for SoundForge Python services
 (Flask offline audio microservice and Django local project storage API).
 """
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 import math
+import platform
 from typing import Any, Dict, List, Optional
 
 SCHEMA_VERSION = "1.0"
+APP_VERSION = "1.0.0"
 ALLOWED_EXPORT_FORMATS = {"wav", "mp3", "flac", "ogg"}
 ALLOWED_BITRATES = {"128k", "192k", "256k", "320k"}
 
@@ -182,3 +185,34 @@ class ServiceHealthResponse:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def build_service_health_payload(
+    service: str,
+    checks: Optional[Dict[str, bool]] = None,
+    version: str = APP_VERSION,
+) -> Dict[str, Any]:
+    resolved_checks = dict(checks or {})
+    overall = "ok" if all(resolved_checks.values()) or not resolved_checks else "degraded"
+    return ServiceHealthResponse(
+        status=overall,
+        service=service,
+        version=version,
+        database="none",
+        checks=resolved_checks,
+    ).to_dict()
+
+
+def build_service_version_payload(
+    service: str,
+    capabilities: Optional[Dict[str, Any]] = None,
+    version: str = APP_VERSION,
+) -> Dict[str, Any]:
+    return {
+        "service": service,
+        "version": version,
+        "schemaVersion": SCHEMA_VERSION,
+        "pythonVersion": platform.python_version(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "capabilities": dict(capabilities or {}),
+    }

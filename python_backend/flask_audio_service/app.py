@@ -6,6 +6,7 @@ Zero database dependencies.
 """
 import io
 import math
+import shutil
 import struct
 import subprocess
 import sys
@@ -23,6 +24,8 @@ from python_backend.schemas import (
     NormalizeRequest,
     SchemaValidationError,
     ServiceErrorResponse,
+    build_service_health_payload,
+    build_service_version_payload,
 )
 
 MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
@@ -182,7 +185,28 @@ def create_app():
 
     @app.route("/health", methods=["GET"])
     def health():
-        return jsonify({"service": "soundforge-flask-audio", "database": "none"})
+        return jsonify(
+            build_service_health_payload(
+                "soundforge-flask-audio",
+                {
+                    "ffmpeg": bool(shutil.which("ffmpeg")),
+                    "numpy": np is not None,
+                },
+            )
+        )
+
+    @app.route("/version", methods=["GET"])
+    def version():
+        return jsonify(
+            build_service_version_payload(
+                "soundforge-flask-audio",
+                {
+                    "ffmpeg": bool(shutil.which("ffmpeg")),
+                    "numpy": np is not None,
+                    "formats": ["wav", "mp3", "flac", "ogg"],
+                },
+            )
+        )
 
     @app.route("/analyze", methods=["POST"])
     def analyze():
