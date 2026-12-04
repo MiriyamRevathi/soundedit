@@ -4,6 +4,7 @@ import {
   buildCalibratedFftWindow,
   computeCalibratedFftSpectrum,
   mapRowToFrequencyHz,
+  measureIntegratedLoudness,
   measureTruePeakOversampled,
   normalizeSpectrogramConfig,
   remapSpectrogramColumnToDisplayRows,
@@ -90,5 +91,33 @@ describe('Phase 9 analysisEngine — PR 083 true-peak and oversampling analysis'
     assert.equal(tp.intersampleClipping, true);
     assert.ok(tp.truePeakDbtp > 1.5);
     assert.ok(tp.maxIntersampleDeltaDb > 2.5);
+  });
+});
+
+describe('Phase 9 analysisEngine — PR 084 integrated loudness measurement and labeling', () => {
+  it('computes BS.1770 K-weighted integrated LUFS near -20.7 LUFS for -20 dBFS stereo 1 kHz tone and gates silence', () => {
+    const sampleRate = 48000;
+    const n = sampleRate * 2; // 2s stereo
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
+    const amp = 0.1; // -20 dBFS peak (mean power 0.005 per channel, 0.01 summed stereo -> -20.691 LUFS)
+    for (let i = 0; i < n / 2; i++) {
+      const s = amp * Math.sin((2 * Math.PI * 997 * i) / sampleRate);
+      left[i] = s;
+      right[i] = s;
+    }
+    // Leave second half completely silent -> relative gate excludes silent blocks cleanly
+    const rep = measureIntegratedLoudness([left, right], sampleRate);
+    assert.ok(
+      Math.abs(rep.integratedLufs - -20.69) < 0.35,
+      `expected ~-20.69 LUFS, got ${rep.integratedLufs}`
+    );
+    assert.ok(rep.gatedBlockCount >= 5);
+    assert.ok(rep.label.includes('LUFS Integrated'));
+    assert.ok(rep.label.includes('dBTP Peak'));
+
+    const silentRep = measureIntegratedLoudness([new Float32Array(sampleRate)], sampleRate);
+    assert.equal(silentRep.integratedLufs, -70);
+    assert.ok(silentRep.label.startsWith('-inf LUFS'));
   });
 });
