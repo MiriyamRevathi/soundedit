@@ -1,9 +1,38 @@
 import type {
   AuditionQueueEntry,
+  CommercialLicenseValidationResult,
+  SampleAttributionMetadata,
+  SampleLicenseType,
   SoundLibraryCategory,
   SoundLibraryItemMetadata,
   WaveformPeakBucket,
 } from '../types/daw';
+
+export const DEFAULT_ROYALTY_FREE_ATTRIBUTION: SampleAttributionMetadata = {
+  license: 'royalty-free',
+  author: 'SoundForge Studio Library',
+  attributionRequired: false,
+  commercialUseAllowed: true,
+};
+
+/**
+ * Resolves attribution rules deterministically from a license type if partial metadata is passed.
+ */
+export function resolveSampleAttribution(
+  input?: Partial<SampleAttributionMetadata>
+): SampleAttributionMetadata {
+  const license: SampleLicenseType = input?.license ?? 'royalty-free';
+  const defaultCommercial = license !== 'cc-by-nc-4.0';
+  const defaultAttribution = license === 'cc-by-4.0' || license === 'cc-by-nc-4.0';
+
+  return {
+    license,
+    author: input?.author?.trim() || 'SoundForge Studio Library',
+    attributionRequired: input?.attributionRequired ?? defaultAttribution,
+    commercialUseAllowed: input?.commercialUseAllowed ?? defaultCommercial,
+    ...(input?.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
+  };
+}
 
 /**
  * Normalizes, lowercases, and deduplicates sound-library search tags.
@@ -41,6 +70,7 @@ export function createSoundLibraryEntry(
     musicalKey: input.musicalKey?.trim() || null,
     durationSec: Math.round(durationSec * 1000) / 1000,
     tags: normalizeTagList([...(input.tags ?? []), input.category, input.genre, input.instrument]),
+    licenseInfo: resolveSampleAttribution(input.licenseInfo),
   };
 }
 
@@ -205,4 +235,46 @@ export class SoundAuditionQueue {
   getPendingQueue(): AuditionQueueEntry[] {
     return this.queue.map((q) => ({ ...q }));
   }
+}
+
+/**
+ * Formats deduplicated attribution credit lines for samples requiring credit.
+ */
+export function formatSampleAttributionCredits(items: SoundLibraryItemMetadata[]): string[] {
+  const seen = new Set<string>();
+  const credits: string[] = [];
+
+  for (const item of items) {
+    const info = resolveSampleAttribution(item.licenseInfo);
+    if (!info.attributionRequired) continue;
+    const suffix = info.sourceUrl ? ` (${info.sourceUrl})` : '';
+    const line = `${item.title} by ${info.author} [${info.license}]${suffix}`;
+    if (!seen.has(line)) {
+      seen.add(line);
+      credits.push(line);
+    }
+  }
+
+  return credits;
+}
+
+/**
+ * Checks whether a project's library samples permit commercial export and lists required credits.
+ */
+export function validateLicenseForCommercialExport(
+  items: SoundLibraryItemMetadata[]
+): CommercialLicenseValidationResult {
+  const blockedItems: CommercialLicenseValidationResult['blockedItems'] = [];
+  for (const item of items) {
+    const info = resolveSampleAttribution(item.licenseInfo);
+    if (!info.commercialUseAllowed) {
+      blockedItems.push({ itemId: item.id, title: item.title, license: info.license });
+    }
+  }
+
+  return {
+    allowed: blockedItems.length === 0,
+    blockedItems,
+    requiredCredits: formatSampleAttributionCredits(items),
+  };
 }
